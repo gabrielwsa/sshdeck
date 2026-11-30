@@ -17,6 +17,7 @@ import {
   typePassword,
   vaultState,
   type Host,
+  type HostKind,
   type TransferView,
   type VaultState,
 } from "./api";
@@ -41,13 +42,23 @@ import type { FileProto } from "./api";
 const SIDE_DEFAULT = 272;
 const SIDE_MIN = 240;
 const SIDE_MAX = 560;
+const TOAST_MS = 5000;
+const TOAST_ERROR_MS = 5000;
+const TOAST_MAX = 3;
+/** grupos (tipos) recolhidos na barra lateral */
+const COLLAPSED_KEY = "sshdeck.groups.collapsed";
+let toastSeq = 0;
+type Toast = { id: number; msg: string; at: number; error: boolean };
 import {
+  Connecting,
   ICON,
   KEY_ICON,
-  RDP_ICON,
-  SSH_ICON,
+  KIND_ICON,
+  KIND_LABEL,
+  KINDS,
   ago,
   elapsed,
+  fileProto,
   hardwareText,
   kernelText,
   localDatetime,
@@ -110,13 +121,22 @@ const isTyping = (e: KeyboardEvent) =>
 function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => void }) {
   const [selected, setSelected] = useState<string | null>(hosts[0]?.alias ?? null);
   const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<HostKind>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? (saved as HostKind[]).filter((k) => KINDS.includes(k)) : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [sessions, setSessions] = useState<Session[]>([]);
   const [active, setActive] = useState(0);
   const [view, setView] = useState<View>("host");
   const [termFocus, setTermFocus] = useState(false);
   const [showPanel, setShowPanel] = useState(() => localStorage.getItem("sshdeck.panel") !== "0");
   const [scrollback, setScrollback] = useState<Record<number, number>>({});
-  const [status, setStatusState] = useState<{ msg: string; at: number } | null>(null);
+  // notificações no canto inferior direito; somem sozinhas depois de TOAST_MS
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [transfers, setTransfers] = useState<TransferView[]>([]);
   const [collecting, setCollecting] = useState<string[]>([]);
@@ -164,14 +184,24 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const nextKey = useRef(0);
   const search = useRef<HTMLInputElement>(null);
 
-  const setStatus = (msg: string) => setStatusState({ msg, at: Date.now() });
-  const report = (e: unknown) => setStatus(String(e));
+  const setStatus = (msg: string, error = false) =>
+    setToasts((ts) => {
+      const at = Date.now();
+      // a mesma mensagem repetida só renova a que já está na tela
+      const rest = ts.filter((x) => x.msg !== msg);
+      return [...rest, { id: ++toastSeq, msg, at, error }].slice(-TOAST_MAX);
+    });
+  const dismiss = (id: number) => setToasts((ts) => ts.filter((x) => x.id !== id));
+  const report = (e: unknown) => setStatus(String(e), true);
 
-  // relógio de 1 s: tempo de conexão, "há 5 min" e o status que some depois de 6 s
+  // relógio de 1 s: tempo de conexão, "há 5 min" e as notificações que somem sozinhas
   useEffect(() => {
     const timer = setInterval(() => {
       setNow((n) => n + 1);
-      setStatusState((s) => (s && Date.now() - s.at > 6000 ? null : s));
+      setToasts((ts) => {
+        const live = ts.filter((x) => Date.now() - x.at < (x.error ? TOAST_ERROR_MS : TOAST_MS));
+        return live.length === ts.length ? ts : live;
+      });
     }, 1000);
     return () => clearInterval(timer);
   }, []);
@@ -199,27 +229,52 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     if (view === "session") setXferMenu(false);
   }, [view]);
 
-  const visible = useMemo(() => {
+  /** Grupos automáticos por tipo, na ordem de KINDS; só os que têm hosts depois do filtro. */
+  const groups = useMemo(() => {
     const q = query.toLowerCase();
-    return hosts.filter(
-      (h) =>
-        !q ||
-        h.alias.toLowerCase().includes(q) ||
-        h.hostname.toLowerCase().includes(q) ||
-        h.user.toLowerCase().includes(q),
-    );
-  }, [hosts, query]);
+    const match = (h: Host) =>
+      !q ||
+      h.alias.toLowerCase().includes(q) ||
+      h.hostname.toLowerCase().includes(q) ||
+      h.user.toLowerCase().includes(q);
+    return KINDS.map((kind) => ({
+      kind,
+      hosts: hosts.filter((h) => h.kind === kind && match(h)),
+      // com busca, os grupos com resultado abrem sozinhos
+      open: !!q || !collapsed.has(kind),
+    })).filter((g) => g.hosts.length > 0);
+  }, [hosts, query, collapsed]);
+  /** todos os hosts que passam no filtro, na ordem dos grupos */
+  const visible = useMemo(() => groups.flatMap((g) => g.hosts), [groups]);
+  /** os que aparecem na lista (grupo aberto): é por eles que as setas andam */
+  const navList = useMemo(() => groups.flatMap((g) => (g.open ? g.hosts : [])), [groups]);
 
-  // a seleção sempre aponta para um host visível
-  const selIndex = Math.max(
-    0,
-    visible.findIndex((h) => h.alias === selected),
-  );
-  const current = visible[selIndex] as Host | undefined;
+  useEffect(() => localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed])), [collapsed]);
+
+  function toggleGroup(kind: HostKind, open?: boolean) {
+    setCollapsed((c) => {
+      const next = new Set(c);
+      if (open ?? next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  }
+
+  // a seleção aponta para um host que passa no filtro (de preferência um que aparece)
+  const current = (visible.find((h) => h.alias === selected) ?? navList[0] ?? visible[0]) as
+    | Host
+    | undefined;
   const activeSession = sessions[active] as Session | undefined;
-  /** aba da conexão do host (SSH ou RDP); as do ssh-copy-id e de arquivos não contam */
-  const sessionOf = (alias: string) =>
-    sessions.findIndex((s) => s.alias === alias && (s.kind === "ssh" || s.kind === "rdp"));
+  /** aba da conexão do host (SSH, RDP ou, nos hosts só de arquivos, a aba de arquivos do tipo);
+   *  as do ssh-copy-id e as de arquivos abertas pelo menu Transferir não contam */
+  const sessionOf = (alias: string) => {
+    const proto = fileProto(hosts.find((h) => h.alias === alias)?.kind ?? "ssh");
+    return sessions.findIndex(
+      (s) =>
+        s.alias === alias &&
+        (proto ? s.kind === "files" && s.proto === proto : s.kind === "ssh" || s.kind === "rdp"),
+    );
+  };
   /** true = conectado, false = RDP ainda conectando, undefined = sem conexão */
   const connection = (alias: string) => {
     const pos = sessionOf(alias);
@@ -274,9 +329,16 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   function connect(h: Host) {
     const pos = sessionOf(h.alias);
     if (pos >= 0) return goToSession(pos);
+    const proto = fileProto(h.kind);
+    if (proto) {
+      // host só de arquivos: "Conectar" abre o navegador de arquivos
+      pickTransfer(h, proto);
+      markUsed(h.alias).then(setHosts, () => {});
+      return;
+    }
     if (h.kind === "rdp") {
       // o RDP abre numa aba, como o SSH (IronRDP desenhando num canvas)
-      if (!h.user) return setStatus(t("err.rdp_user"));
+      if (!h.user) return setStatus(t("err.rdp_user"), true);
       setStatus(
         h.gateway
           ? t("st.rdp_opening_tunnel", { gw: h.gateway, alias: h.alias })
@@ -289,7 +351,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     addTab(h.alias, "ssh");
     markUsed(h.alias)
       .then(setHosts)
-      .catch((e) => setStatus(t("st.save_error", { err: String(e) })));
+      .catch((e) => setStatus(t("st.save_error", { err: String(e) }), true));
     // 1ª conexão: pergunta se pode coletar as informações do servidor
     if (h.sysinfoAllowed === null && !modal) setModal({ kind: "sysinfo", alias: h.alias });
   }
@@ -333,11 +395,19 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   function closeSession(alias: string) {
     const pos = sessionOf(alias);
     if (pos < 0) return;
-    const rdp = sessions[pos].kind === "rdp";
-    setSessions((ss) => ss.filter((s) => !(s.alias === alias && (s.kind === "ssh" || s.kind === "rdp"))));
+    const s = sessions[pos];
+    setSessions((ss) =>
+      ss.filter((x) => x.key !== s.key && !(x.alias === alias && (x.kind === "ssh" || x.kind === "rdp"))),
+    );
     setView("host");
     setTermFocus(false);
-    setStatus(rdp ? t("st.rdp_closed", { alias }) : t("st.session_closed", { alias }));
+    setStatus(
+      s.kind === "files"
+        ? t("files.disconnected", { proto: s.proto!.toUpperCase(), alias })
+        : s.kind === "rdp"
+          ? t("st.rdp_closed", { alias })
+          : t("st.session_closed", { alias }),
+    );
   }
 
   /** abas RDP já tiradas pelo app (aviso de certificado): o "fim" delas não vira mensagem */
@@ -412,16 +482,20 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     } else setView("host");
   }
 
+  /** Anda pelos hosts que aparecem (os grupos recolhidos ficam de fora). */
   function move(delta: number) {
-    const n = visible.length;
-    if (n) select(visible[(selIndex + delta + n) % n].alias);
+    const n = navList.length;
+    if (!n) return;
+    const i = navList.findIndex((h) => h.alias === current?.alias);
+    if (i < 0) return select(navList[delta > 0 ? 0 : n - 1].alias);
+    select(navList[(i + delta + n) % n].alias);
   }
 
   function importHosts() {
     hostsImport().then(({ added, hosts: list }) => {
       setHosts(list);
       setStatus(added ? t("st.imported", { n: added }) : t("st.import_none"));
-    }, (e) => setStatus(t("st.import_error", { err: String(e) })));
+    }, (e) => setStatus(t("st.import_error", { err: String(e) }), true));
   }
 
   async function pickLang(code: string) {
@@ -481,8 +555,11 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         else requestQuit();
       } else if (k === "ArrowDown" || k === "j") move(1);
       else if (k === "ArrowUp" || k === "k") move(-1);
-      else if ((k === "Home" || k === "g") && visible.length) select(visible[0].alias);
-      else if ((k === "End" || k === "G") && visible.length) select(visible[visible.length - 1].alias);
+      else if ((k === "Home" || k === "g") && navList.length) select(navList[0].alias);
+      else if ((k === "End" || k === "G") && navList.length) select(navList[navList.length - 1].alias);
+      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query)
+        // ←/→ recolhem/abrem o grupo do host selecionado
+        toggleGroup(current.kind, k === "ArrowRight");
       else if (k === "/") search.current?.focus();
       else if (k === "Tab" && sessions.length) goToSession(inSession ? active : 0);
       else if (k === "a") setModal({ kind: "form", editing: null });
@@ -594,19 +671,35 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
             {!query && <kbd>/</kbd>}
           </label>
           <div className="host-list">
-            {visible.map((h) => (
-              <HostItem
-                key={h.alias}
-                h={h}
-                selected={h.alias === current?.alias}
-                unfocused={termFocus}
-                connection={connection(h.alias)}
-                onClick={() => {
-                  select(h.alias);
-                  setTermFocus(false);
-                }}
-                onOpen={() => connect(h)}
-              />
+            {groups.map((g) => (
+              <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
+                <button
+                  className="group-head"
+                  title={g.open ? t("gui.group_collapse") : t("gui.group_expand")}
+                  disabled={!!query}
+                  onClick={() => toggleGroup(g.kind)}
+                >
+                  <span className="nf chev">{g.open ? ICON.chevronDown : ICON.chevronRight}</span>
+                  <span className="nf folder">{g.open ? ICON.folderOpen : ICON.folder}</span>
+                  <span className="group-name">{KIND_LABEL[g.kind]}</span>
+                  <span className="group-count">{g.hosts.length}</span>
+                </button>
+                {g.open &&
+                  g.hosts.map((h) => (
+                    <HostItem
+                      key={h.alias}
+                      h={h}
+                      selected={h.alias === current?.alias}
+                      unfocused={termFocus}
+                      connection={connection(h.alias)}
+                      onClick={() => {
+                        select(h.alias);
+                        setTermFocus(false);
+                      }}
+                      onOpen={() => connect(h)}
+                    />
+                  ))}
+              </div>
             ))}
             {visible.length === 0 && (
               <div className="empty-list">
@@ -682,7 +775,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
                     onMouseDown={() => goToSession(i)}
                   >
                     <span className={`nf${copyid ? " copyid" : ""}${s.connecting ? " wait" : ""}`}>
-                      {copyid ? ICON.key : files ? ICON.folder : h?.kind === "rdp" ? RDP_ICON : SSH_ICON}
+                      {copyid ? ICON.key : files ? ICON.folder : KIND_ICON[h?.kind ?? "ssh"]}
                     </span>
                     <span className="label">
                       {copyid ? `ssh-copy-id ${s.alias}` : files ? `${s.alias} · ${proto}` : s.alias}
@@ -736,7 +829,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
                     }}
                     onFail={(err) => {
                       setSessions((ss) => ss.filter((x) => x.key !== s.key));
-                      setStatus(t("files.open_failed", { proto: s.proto!.toUpperCase(), alias: s.alias, err }));
+                      setStatus(t("files.open_failed", { proto: s.proto!.toUpperCase(), alias: s.alias, err }), true);
                     }}
                     onDisconnect={() => {
                       // fecha a aba e volta para a tela do host
@@ -779,7 +872,11 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
               )}
               {inSession && activeSession.connecting && activeSession.kind === "rdp" && (
                 <div className="rdp-wait">
-                  <span className="nf spin">{ICON.spinner}</span> {t("info.connecting")}
+                  <Connecting
+                    icon={ICON.rdp}
+                    title={t("info.connecting_to", { alias: activeSession.alias })}
+                    sub={panelHost ? `${panelHost.user ? `${panelHost.user}@` : ""}${panelHost.hostname}:${panelHost.port}` : undefined}
+                  />
                 </div>
               )}
             </div>
@@ -835,18 +932,23 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         </main>
       </div>
 
+      <div className="toasts" aria-live="polite">
+        {toasts.map((x) => (
+          <div key={x.id} className={`toast${x.error ? " error" : ""}`} role={x.error ? "alert" : "status"}>
+            <span className="nf">{x.error ? ICON.close : ICON.info}</span>
+            <span className="toast-msg">{x.msg}</span>
+            <button className="icon-btn" title={t("gui.close")} onClick={() => dismiss(x.id)}>
+              <span className="nf">{ICON.close}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+
       <footer className="statusbar">
-        {status ? (
-          <span className="msg">
-            <span className="nf">{ICON.info}</span>
-            {status.msg}
-          </span>
-        ) : (
-          <span>
-            {t("gui.hosts_n", { n: hosts.length })}
-            {openCount > 0 && ` · ${t("gui.sessions_n", { n: openCount })}`}
-          </span>
-        )}
+        <span>
+          {t("gui.hosts_n", { n: hosts.length })}
+          {openCount > 0 && ` · ${t("gui.sessions_n", { n: openCount })}`}
+        </span>
         <span className="right">
           <UpdatePill s={update} onRestart={restartToUpdate} />
           {hints.map(([k, d]) => (
@@ -1004,8 +1106,8 @@ function TransferRow({ x, onCancel }: { x: TransferView; onCancel: () => void })
 /** `connection`: true = conectado (verde), false = conectando (amarelo), undefined = nada. */
 function KindBadge({ h, connection, big }: { h: Host; connection?: boolean; big?: boolean }) {
   return (
-    <span className={`badge-icon${h.kind === "rdp" ? " rdp" : ""}${big ? " big" : ""}`}>
-      {h.kind === "rdp" ? RDP_ICON : SSH_ICON}
+    <span className={`badge-icon k-${h.kind}${big ? " big" : ""}`}>
+      {KIND_ICON[h.kind]}
       {connection !== undefined && <span className={`dot${connection ? "" : " wait"}`} />}
     </span>
   );
@@ -1071,9 +1173,10 @@ function accessRows(h: Host): Row[] {
     [t("info.host"), h.hostname],
     [t("info.port"), String(h.port)],
   ];
-  if (h.kind === "ssh") rows.push([t("info.key"), h.identityFile || faint(t("info.key_default"))]);
-  else {
-    if (h.domain) rows.push([t("field.domain"), h.domain]);
+  if (h.kind === "ssh" || h.kind === "sftp")
+    rows.push([t("info.key"), h.identityFile || faint(t("info.key_default"))]);
+  if ((h.kind === "rdp" || h.kind === "smb") && h.domain) rows.push([t("field.domain"), h.domain]);
+  if (h.kind === "rdp") {
     rows.push([t("info.resolution"), h.resolution || faint(t("gui.res_default"))]);
     if (h.gateway) rows.push([t("field.gateway"), h.gateway]);
   }
@@ -1136,6 +1239,7 @@ function HostDetail({
 }) {
   const connected = connection !== undefined;
   const ssh = h.kind === "ssh";
+  const proto = fileProto(h.kind);
   const server = serverRows(h);
   return (
     <div className="detail">
@@ -1145,7 +1249,7 @@ function HostDetail({
           <div>
             <h1>
               {h.alias}
-              <span className={`kind-tag${ssh ? "" : " rdp"}`}>{ssh ? "SSH" : "RDP"}</span>
+              <span className={`kind-tag k-${h.kind}`}>{KIND_LABEL[h.kind]}</span>
               {connection === true && <span className="conn-tag">● {t("info.connected")}</span>}
               {connection === false && (
                 <span className="conn-tag wait">● {t("info.connecting")}</span>
@@ -1160,7 +1264,7 @@ function HostDetail({
 
         <div className="actions">
           <button className="btn primary" title={`${t("gui.connect")} (Enter)`} onClick={onConnect}>
-            <span className="nf">{ICON.plug}</span>
+            <span className="nf">{proto ? ICON.folderOpen : ICON.plug}</span>
             {connected ? t("gui.open_session") : t("gui.connect")}
           </button>
           {connected && (
@@ -1202,7 +1306,7 @@ function HostDetail({
               </button>
             </>
           ) : (
-            <SmbButton onClick={() => onPickTransfer("smb")} />
+            h.kind === "rdp" && <SmbButton onClick={() => onPickTransfer("smb")} />
           )}
           <span className="sep" />
           <button className="btn ghost" title={`${t("gui.edit")} (e)`} onClick={onEdit}>
@@ -1264,7 +1368,7 @@ function HostDetail({
             <h2>{t("field.notes")}</h2>
             {h.notes ? <div className="notes">{h.notes}</div> : <div className="faint">{t("gui.no_notes")}</div>}
           </section>
-          {ssh && (
+          {(ssh || h.kind === "sftp") && (
             <section className="section wide">
               <h2>
                 {t("gui.ssh_config")}

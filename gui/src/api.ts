@@ -10,9 +10,12 @@ export type SysInfo = {
   collected: number;
 };
 
+/** Tipo do host; sftp/ftp/smb são só de arquivos (abrem direto o navegador de arquivos). */
+export type HostKind = "ssh" | "rdp" | "sftp" | "ftp" | "smb";
+
 export type Host = {
   alias: string;
-  kind: "ssh" | "rdp";
+  kind: HostKind;
   hostname: string;
   user: string;
   port: number;
@@ -30,7 +33,7 @@ export type Host = {
 };
 
 export type HostForm = {
-  kind: "Ssh" | "Rdp";
+  kind: "Ssh" | "Rdp" | "Sftp" | "Ftp" | "Smb";
   alias: string;
   hostname: string;
   user: string;

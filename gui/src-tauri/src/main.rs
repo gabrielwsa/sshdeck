@@ -84,6 +84,9 @@ fn host_views(store: &Store) -> Vec<HostView> {
             kind: match h.kind {
                 Kind::Ssh => "ssh",
                 Kind::Rdp => "rdp",
+                Kind::Sftp => "sftp",
+                Kind::Ftp => "ftp",
+                Kind::Smb => "smb",
             },
             hostname: h.hostname.clone(),
             user: h.user.clone(),
@@ -514,6 +517,9 @@ fn transfer_cancel(state: State<AppState>, alias: String) {
 #[tauri::command(async)]
 fn ls_open(state: State<'_, AppState>, alias: String) -> Res<u32> {
     let host = host_clone(&state, &alias)?;
+    if host.kind != Kind::Ssh {
+        return Err(lang::tr("st.ssh_only"));
+    }
     let mut lister =
         RemoteLister::start(&host, Arc::new(AtomicBool::new(false))).map_err(err)?;
     lister.request("");
@@ -666,6 +672,10 @@ fn ssh_open(
     on_data: Channel<InvokeResponseBody>,
     on_exit: Channel<()>,
 ) -> Res<u32> {
+    // hosts só de arquivos também estão no ssh config (SFTP), mas não abrem terminal
+    if host_clone(&state, &alias)?.kind != Kind::Ssh {
+        return Err(lang::tr("st.ssh_only"));
+    }
     let pty = Pty::ssh(&alias, rows, cols, on_data, on_exit).map_err(err)?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.ptys.lock().unwrap().insert(id, pty);

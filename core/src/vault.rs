@@ -20,6 +20,22 @@ pub enum Kind {
     #[default]
     Ssh,
     Rdp,
+    /// hosts só de arquivos: abrem direto o navegador de arquivos
+    Sftp,
+    Ftp,
+    Smb,
+}
+
+impl Kind {
+    /// Só navegador de arquivos (sem terminal nem área de trabalho).
+    pub fn file_only(self) -> bool {
+        matches!(self, Kind::Sftp | Kind::Ftp | Kind::Smb)
+    }
+
+    /// Vai para o ~/.ssh/sshdeck.conf: o SFTP também conecta pelo alias do ssh.
+    pub fn in_ssh_config(self) -> bool {
+        matches!(self, Kind::Ssh | Kind::Sftp)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -181,6 +197,39 @@ fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_serde_is_backward_compatible() {
+        // cofres antigos: sem `kind` = SSH; "Ssh"/"Rdp" continuam iguais
+        let old: Host =
+            serde_json::from_str(r#"{"alias":"a","hostname":"h","user":"","port":22}"#).unwrap();
+        assert_eq!(old.kind, Kind::Ssh);
+        let rdp: Host = serde_json::from_str(
+            r#"{"kind":"Rdp","alias":"w","hostname":"h","user":"u","port":3389}"#,
+        )
+        .unwrap();
+        assert_eq!(rdp.kind, Kind::Rdp);
+        assert_eq!(serde_json::to_string(&Kind::Ssh).unwrap(), r#""Ssh""#);
+        assert_eq!(serde_json::to_string(&Kind::Rdp).unwrap(), r#""Rdp""#);
+    }
+
+    #[test]
+    fn new_file_kinds_roundtrip() {
+        for (k, s) in [(Kind::Sftp, "Sftp"), (Kind::Ftp, "Ftp"), (Kind::Smb, "Smb")] {
+            let json = serde_json::to_string(&k).unwrap();
+            assert_eq!(json, format!("\"{s}\""));
+            assert_eq!(serde_json::from_str::<Kind>(&json).unwrap(), k);
+        }
+    }
+
+    #[test]
+    fn kind_helpers() {
+        assert!(!Kind::Ssh.file_only() && !Kind::Rdp.file_only());
+        assert!(Kind::Sftp.file_only() && Kind::Ftp.file_only() && Kind::Smb.file_only());
+        // entram no ~/.ssh/sshdeck.conf (o SFTP usa o alias do ssh)
+        assert!(Kind::Ssh.in_ssh_config() && Kind::Sftp.in_ssh_config());
+        assert!(!Kind::Rdp.in_ssh_config() && !Kind::Ftp.in_ssh_config() && !Kind::Smb.in_ssh_config());
+    }
 
     #[test]
     fn roundtrip_and_wrong_password() {

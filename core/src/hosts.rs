@@ -33,6 +33,9 @@ pub fn default_port(kind: Kind) -> u16 {
     match kind {
         Kind::Ssh => 22,
         Kind::Rdp => rdp::DEFAULT_PORT,
+        Kind::Sftp => 22,
+        Kind::Ftp => 21,
+        Kind::Smb => 445,
     }
 }
 
@@ -93,10 +96,11 @@ impl HostForm {
                     .ok_or_else(|| anyhow::anyhow!("{}", t!("err.port"))),
             }
         };
-        let (sftp_port, ftp_port) = if rdp {
-            (None, None)
-        } else {
+        // portas extras de arquivos só no SSH; os hosts só de arquivos usam a própria porta
+        let (sftp_port, ftp_port) = if self.kind == Kind::Ssh {
             (opt_port(&self.sftp_port)?, opt_port(&self.ftp_port)?)
+        } else {
+            (None, None)
         };
         let only = |cond: bool, v: &str| if cond { v.trim().to_string() } else { String::new() };
         Ok(Host {
@@ -105,11 +109,11 @@ impl HostForm {
             hostname,
             user,
             port,
-            identity_file: only(!rdp, &self.identity_file),
+            identity_file: only(self.kind.in_ssh_config(), &self.identity_file),
             // senha não é trimada: espaços podem fazer parte dela
             password: self.password.clone(),
             notes: self.notes.trim().to_string(),
-            domain: only(rdp, &self.domain),
+            domain: only(rdp || self.kind == Kind::Smb, &self.domain),
             resolution: only(rdp, &self.resolution),
             gateway: only(rdp, &self.gateway),
             sftp_port,
@@ -210,5 +214,57 @@ mod tests {
         assert_eq!(store.hosts[0].user, "root");
         assert_eq!(store.hosts[0].last_used, Some(5));
         assert!(store.hosts[0].updated.is_some());
+    }
+
+    #[test]
+    fn default_ports_for_file_kinds() {
+        assert_eq!(default_port(Kind::Ssh), 22);
+        assert_eq!(default_port(Kind::Rdp), rdp::DEFAULT_PORT);
+        assert_eq!(default_port(Kind::Sftp), 22);
+        assert_eq!(default_port(Kind::Ftp), 21);
+        assert_eq!(default_port(Kind::Smb), 445);
+        let mut f = form("nas");
+        f.kind = Kind::Smb;
+        assert_eq!(f.to_host().unwrap().port, 445);
+    }
+
+    fn full(kind: Kind) -> HostForm {
+        HostForm {
+            kind,
+            user: "u".into(),
+            identity_file: "~/.ssh/id".into(),
+            domain: "CORP".into(),
+            resolution: "1920x1080".into(),
+            gateway: "gw".into(),
+            sftp_port: "2222".into(),
+            ftp_port: "2121".into(),
+            ..form("x")
+        }
+    }
+
+    #[test]
+    fn file_kinds_keep_only_their_fields() {
+        let s = full(Kind::Sftp).to_host().unwrap();
+        assert_eq!(s.identity_file, "~/.ssh/id");
+        assert!(s.domain.is_empty() && s.resolution.is_empty() && s.gateway.is_empty());
+        assert_eq!((s.sftp_port, s.ftp_port), (None, None));
+
+        let f = full(Kind::Ftp).to_host().unwrap();
+        assert!(f.identity_file.is_empty() && f.domain.is_empty() && f.gateway.is_empty());
+        assert_eq!((f.sftp_port, f.ftp_port), (None, None));
+
+        let m = full(Kind::Smb).to_host().unwrap();
+        assert_eq!(m.domain, "CORP");
+        assert!(m.identity_file.is_empty() && m.resolution.is_empty() && m.gateway.is_empty());
+        assert_eq!((m.sftp_port, m.ftp_port), (None, None));
+    }
+
+    #[test]
+    fn file_kinds_dont_require_user() {
+        for k in [Kind::Sftp, Kind::Ftp, Kind::Smb] {
+            let mut f = form("x");
+            f.kind = k;
+            assert!(f.to_host().is_ok(), "{k:?}");
+        }
     }
 }

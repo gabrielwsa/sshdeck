@@ -482,6 +482,10 @@ info.connecting:
   pt: "conectando..."
   en: "connecting..."
   es: "conectando..."
+info.connecting_to:
+  pt: "Conectando a %{alias}"
+  en: "Connecting to %{alias}"
+  es: "Conectando a %{alias}"
 info.system:
   pt: "sistema"
   en: "system"
@@ -1240,3 +1244,41 @@ files.h_clipboard:
   pt: "copiar / colar"
   en: "copy / paste"
   es: "copiar / pegar"
+
+# --- tipos de host (formulário e grupos da barra lateral) ---
+kind.ssh:
+  pt: "terminal"
+  en: "terminal"
+  es: "terminal"
+kind.rdp:
+  pt: "área de trabalho remota"
+  en: "remote desktop"
+  es: "escritorio remoto"
+kind.sftp:
+  pt: "somente arquivos, via SSH"
+  en: "files only, over SSH"
+  es: "solo archivos, por SSH"
+kind.ftp:
+  pt: "somente arquivos"
+  en: "files only"
+  es: "solo archivos"
+kind.smb:
+  pt: "somente arquivos, rede Windows"
+  en: "files only, Windows share"
+  es: "solo archivos, red Windows"
+gui.group_collapse:
+  pt: "Recolher pasta (←)"
+  en: "Collapse folder (←)"
+  es: "Contraer carpeta (←)"
+gui.group_expand:
+  pt: "Abrir pasta (→)"
+  en: "Expand folder (→)"
+  es: "Abrir carpeta (→)"
+help.group:
+  pt: "recolher / abrir a pasta do host"
+  en: "collapse / expand the host's folder"
+  es: "contraer / abrir la carpeta del host"
+ph.ftp_user:
+  pt: "vazio = anonymous"
+  en: "empty = anonymous"
+  es: "vacío = anonymous"

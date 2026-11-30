@@ -11,7 +11,10 @@ mod samba;
 use crate::{AppState, Res, err, host_clone};
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
-use sshdeck_core::{askpass, lang, vault::Host};
+use sshdeck_core::{
+    askpass, lang,
+    vault::{Host, Kind},
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -103,11 +106,23 @@ pub struct Probe {
     ftp_port: u16,
 }
 
+/// Porta do SFTP: a configurada no host SSH ou a própria porta (SSH e host só SFTP).
 pub fn sftp_port(h: &Host) -> u16 {
     h.sftp_port.unwrap_or(h.port)
 }
+/// Porta do FTP: host só FTP usa a própria porta; o SSH, a configurada ou a 21.
 pub fn ftp_port(h: &Host) -> u16 {
-    h.ftp_port.unwrap_or(FTP_PORT)
+    match h.kind {
+        Kind::Ftp => h.port,
+        _ => h.ftp_port.unwrap_or(FTP_PORT),
+    }
+}
+/// Porta do SMB: host só SMB usa a própria porta; o RDP, a 445.
+pub fn smb_port(h: &Host) -> u16 {
+    match h.kind {
+        Kind::Smb => h.port,
+        _ => samba::PORT,
+    }
 }
 
 /// `pasta` + `nome` com `/` (caminhos remotos são sempre POSIX).
@@ -400,7 +415,7 @@ pub async fn files_open(
             let home = ftp.pwd().await.unwrap_or_else(|_| "/".into());
             (Conn::Ftp(tokio::sync::Mutex::new(ftp)), home, port)
         }
-        Proto::Smb => open_smb(&host, samba::PORT).await?,
+        Proto::Smb => open_smb(&host, smb_port(&host)).await?,
     };
     let id = files.next.fetch_add(1, Ordering::Relaxed) + 1;
     files.remotes.lock().unwrap().insert(
@@ -1046,6 +1061,25 @@ pub fn files_cancel(files: State<'_, FilesState>, job: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_only_hosts_use_their_own_port() {
+        let mk = |kind, port, ftp: Option<u16>| Host {
+            kind,
+            port,
+            ftp_port: ftp,
+            ..Default::default()
+        };
+        // SSH: SFTP na porta do SSH, FTP na 21 (ou a configurada); RDP: SMB na 445
+        assert_eq!(sftp_port(&mk(Kind::Ssh, 2200, None)), 2200);
+        assert_eq!(ftp_port(&mk(Kind::Ssh, 22, None)), 21);
+        assert_eq!(ftp_port(&mk(Kind::Ssh, 22, Some(2121))), 2121);
+        assert_eq!(smb_port(&mk(Kind::Rdp, 3389, None)), 445);
+        // só arquivos: a porta do cadastro
+        assert_eq!(sftp_port(&mk(Kind::Sftp, 2222, None)), 2222);
+        assert_eq!(ftp_port(&mk(Kind::Ftp, 990, None)), 990);
+        assert_eq!(smb_port(&mk(Kind::Smb, 4445, None)), 4445);
+    }
 
     #[test]
     fn smb_ipc_protocol_is_lowercase() {

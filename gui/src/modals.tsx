@@ -17,7 +17,7 @@ import {
   type UpdateStatus,
 } from "./api";
 import { t } from "./i18n";
-import { ICON } from "./ui";
+import { ICON, KIND_ICON, KIND_LABEL, KINDS } from "./ui";
 
 /** Janela modal: Esc fecha (o App ignora as teclas enquanto ela está aberta). */
 export function Modal({
@@ -124,7 +124,12 @@ const EMPTY: HostForm = {
   ftpPort: "",
 };
 
-const defaultPort = (kind: HostForm["kind"]) => (kind === "Ssh" ? "22" : "3389");
+type FormKind = HostForm["kind"];
+const DEFAULT_PORT: Record<FormKind, string> = { Ssh: "22", Rdp: "3389", Sftp: "22", Ftp: "21", Smb: "445" };
+const defaultPort = (kind: FormKind) => DEFAULT_PORT[kind];
+/** "Ssh" (formulário, Rust) <-> "ssh" (lista de hosts) */
+const formKind = (k: Host["kind"]) => (k.charAt(0).toUpperCase() + k.slice(1)) as FormKind;
+const hostKind = (k: FormKind) => k.toLowerCase() as Host["kind"];
 
 export function HostFormModal({
   editing,
@@ -149,10 +154,15 @@ export function HostFormModal({
   }, [editing]);
 
   if (!form) return null;
-  const ssh = form.kind === "Ssh";
+  const kind = form.kind;
+  const ssh = kind === "Ssh";
+  const rdp = kind === "Rdp";
+  // o que cada tipo usa (o Rust descarta o resto ao salvar)
+  const withKey = ssh || kind === "Sftp";
+  const withDomain = rdp || kind === "Smb";
   const set = (k: keyof HostForm) => (v: string) => setForm({ ...form, [k]: v });
 
-  function setKind(kind: HostForm["kind"]) {
+  function setKind(kind: FormKind) {
     if (!form || kind === form.kind) return;
     // a porta padrão acompanha o tipo
     const port = form.port.trim() === defaultPort(form.kind) ? "" : form.port;
@@ -226,34 +236,41 @@ export function HostFormModal({
       >
         <div className="form-row">
           <span className="form-label">{t("field.kind")}</span>
-          <div className="segmented">
-            <button type="button" className={ssh ? "on" : ""} onClick={() => setKind("Ssh")}>
-              <span className="nf">{ICON.ssh}</span> SSH
-            </button>
-            <button type="button" className={ssh ? "" : "on"} onClick={() => setKind("Rdp")}>
-              <span className="nf">{ICON.rdp}</span> RDP
-            </button>
+          <div className="select-wrap">
+            <span className={`nf kind-ico k-${hostKind(kind)}`}>{KIND_ICON[hostKind(kind)]}</span>
+            <select
+              className="input"
+              value={kind}
+              onChange={(e) => setKind(e.target.value as FormKind)}
+            >
+              {KINDS.map((k) => (
+                <option key={k} value={formKind(k)}>
+                  {KIND_LABEL[k]} — {t(`kind.${k}`)}
+                </option>
+              ))}
+            </select>
+            <span className="nf chevron">{ICON.chevronDown}</span>
           </div>
         </div>
         {field(t("field.alias"), "alias", { autoFocus: !editing, placeholder: "prod" })}
         {field(t("field.hostname"), "hostname", { mono: true, placeholder: "192.168.0.10" })}
         {field(t("field.user"), "user", {
-          placeholder: ssh ? t("gui.optional") : undefined,
+          placeholder: rdp ? undefined : kind === "Ftp" ? t("ph.ftp_user") : t("gui.optional"),
         })}
-        {!ssh && field(t("field.domain"), "domain", { placeholder: t("ph.domain") })}
+        {withDomain && field(t("field.domain"), "domain", { placeholder: t("ph.domain") })}
         {field(t("field.port"), "port", {
           mono: true,
           placeholder: t("gui.port_default", { port: defaultPort(form.kind) }),
         })}
-        {ssh && field(t("field.identity"), "identityFile", { mono: true, placeholder: hint })}
+        {withKey && field(t("field.identity"), "identityFile", { mono: true, placeholder: hint })}
         {ssh &&
           field(t("field.sftp_port"), "sftpPort", {
             mono: true,
             placeholder: t("gui.ph_sftp_port", { port: form.port.trim() || "22" }),
           })}
         {ssh && field(t("field.ftp_port"), "ftpPort", { mono: true, placeholder: t("gui.ph_ftp_port") })}
-        {!ssh && field(t("field.resolution"), "resolution", { placeholder: t("gui.ph_resolution") })}
-        {!ssh &&
+        {rdp && field(t("field.resolution"), "resolution", { placeholder: t("gui.ph_resolution") })}
+        {rdp &&
           field(t("field.gateway"), "gateway", { placeholder: t("ph.gateway"), list: "gateways" })}
         <datalist id="gateways">
           {gateways.map((h) => (
@@ -688,6 +705,7 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
     ["L", t("help.lang")],
     ["Tab", t("help.tab")],
     ["↑/↓ j/k", t("help.nav")],
+    ["←/→", t("help.group")],
     ["q", t("help.quit")],
   ];
   const term: [string, string][] = [

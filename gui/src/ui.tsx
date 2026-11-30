@@ -1,4 +1,4 @@
-import type { Host } from "./api";
+import type { FileProto, Host, HostKind } from "./api";
 import { t } from "./i18n";
 
 // Ícones do Nerd Fonts (Font Awesome)
@@ -6,6 +6,26 @@ export const KEY_ICON = "\uf023"; // cadeado
 export const SSH_ICON = "\uf120"; // terminal
 export const RDP_ICON = "\uf17a"; // windows
 export const DOT = "\uf444";
+/** Ordem dos grupos na barra lateral e das opções do formulário. */
+export const KINDS: HostKind[] = ["ssh", "rdp", "sftp", "ftp", "smb"];
+export const KIND_ICON: Record<HostKind, string> = {
+  ssh: SSH_ICON,
+  rdp: RDP_ICON,
+  sftp: "\uf0ec", // setas de troca
+  ftp: "\uf0ee", // nuvem com upload
+  smb: "\uf0a0", // disco
+};
+export const KIND_LABEL: Record<HostKind, string> = {
+  ssh: "SSH",
+  rdp: "RDP",
+  sftp: "SFTP",
+  ftp: "FTP",
+  smb: "SMB",
+};
+/** Hosts só de arquivos: o protocolo do navegador de arquivos que o "Conectar" abre. */
+export function fileProto(kind: HostKind): FileProto | null {
+  return kind === "sftp" || kind === "ftp" || kind === "smb" ? kind : null;
+}
 export const ICON = {
   search: "\uf002",
   plus: "\uf067",
@@ -31,6 +51,8 @@ export const ICON = {
   import: "\uf0ed",
   spinner: "\uf110",
   folder: "\uf07b",
+  folderOpen: "\uf07c",
+  chevronRight: "\uf054",
   folderPlus: "\u{f0257}",
   file: "\uf15b",
   link: "\uf0c1",
@@ -43,9 +65,9 @@ export const ICON = {
   globe: "\uf0ac",
 };
 
-/** Coluna "Extra": chave do SSH ou domínio/túnel do RDP. */
+/** Coluna "Extra": chave do SSH/SFTP ou domínio/túnel do RDP/SMB. */
 export function extra(h: Host) {
-  if (h.kind === "ssh") return h.identityFile;
+  if (h.kind === "ssh" || h.kind === "sftp") return h.identityFile;
   const parts = [];
   if (h.domain) parts.push(t("ui.extra_domain", { d: h.domain }));
   if (h.gateway) parts.push(t("ui.extra_via", { gw: h.gateway }));
@@ -89,4 +111,18 @@ export function hardwareText(i: { cpus: number | null; mem_kb: number | null }) 
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Tela de espera enquanto a conexão abre: ícone do protocolo com um anel girando e barra correndo. */
+export function Connecting({ icon, title, sub }: { icon: string; title: string; sub?: string }) {
+  return (
+    <div className="connecting" role="status" aria-live="polite">
+      <div className="connecting-ring">
+        <span className="nf">{icon}</span>
+      </div>
+      <div className="connecting-title">{title}</div>
+      {sub && <div className="connecting-sub">{sub}</div>}
+      <div className="connecting-bar" />
+    </div>
+  );
 }

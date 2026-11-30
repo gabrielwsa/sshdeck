@@ -54,6 +54,20 @@ const SCANCODES: Record<string, number> = {
   Delete: 0x153, MetaLeft: 0x15b, MetaRight: 0x15c, ContextMenu: 0x15d,
 };
 
+// modificadores e o nome usado por getModifierState; servem para soltar no Windows o que
+// ficou "preso" quando a soltura aconteceu fora da janela (ex.: Alt+Tab no Linux)
+type Modifier = React.ModifierKey;
+const MODIFIERS: [number, Modifier[]][] = [
+  [0x38, ["Alt"]],
+  [0x138, ["Alt", "AltGraph"]],
+  [0x1d, ["Control"]],
+  [0x11d, ["Control"]],
+  [0x2a, ["Shift"]],
+  [0x36, ["Shift"]],
+  [0x15b, ["Meta"]],
+  [0x15c, ["Meta"]],
+];
+
 /** Resolução fixa pedida no host ("1920x1080"); senão a tela acompanha o tamanho da aba. */
 function fixedSize(resolution: string): [number, number] | null {
   const m = /^(\d{3,5})x(\d{3,5})$/i.exec(resolution.trim());
@@ -87,20 +101,37 @@ export default forwardRef<RdpHandle, Props>(function RdpTab(
 
   useImperativeHandle(ref, () => ({ id: () => sid.current }));
 
+  /** Solta no Windows tudo o que foi apertado aqui e ainda não foi solto. */
+  const releaseAll = useRef(() => {});
+  releaseAll.current = () => {
+    const n = sid.current;
+    if (n !== null) for (const c of pressed.current) void send(n, { t: "key", c, down: false });
+    pressed.current.clear();
+    needSync.current = true;
+  };
+
   const active = useRef(false);
   useEffect(() => {
     // Ao voltar de outro app, confere já o que foi copiado lá.
     const onFocus = () => {
       if (sid.current !== null) setClipboardFocus(sid.current, active.current);
     };
+    // Alt+Tab: o Alt desce aqui, mas a soltura vai para outra janela. Se nada for feito o
+    // Windows fica com Alt apertado e o próximo Enter vira Alt+Enter (tela cheia no CMD).
     const onBlur = () => {
       if (sid.current !== null) setClipboardFocus(sid.current, false);
+      releaseAll.current();
+    };
+    const onHidden = () => {
+      if (document.hidden) releaseAll.current();
     };
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onHidden);
     return () => {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onHidden);
     };
   }, []);
 
@@ -230,6 +261,7 @@ export default forwardRef<RdpHandle, Props>(function RdpTab(
     const code = SCANCODES[e.code];
     if (n === null || code === undefined) return;
     e.preventDefault();
+    const held = (names: Modifier[]) => names.some((m) => e.getModifierState(m));
     if (needSync.current) {
       needSync.current = false;
       void send(n, {
@@ -238,6 +270,20 @@ export default forwardRef<RdpHandle, Props>(function RdpTab(
         num: e.getModifierState("NumLock"),
         scroll: e.getModifierState("ScrollLock"),
       });
+      // primeira tecla depois de voltar: solta no Windows todo modificador que não está
+      // apertado de verdade agora, mesmo que a soltura tenha se perdido antes
+      for (const [c, names] of MODIFIERS)
+        if (c !== code && !held(names)) {
+          pressed.current.delete(c);
+          void send(n, { t: "key", c, down: false });
+        }
+    } else {
+      // um modificador marcado como apertado que o teclado diz estar solto: solta lá também
+      for (const [c, names] of MODIFIERS)
+        if (c !== code && pressed.current.has(c) && !held(names)) {
+          pressed.current.delete(c);
+          void send(n, { t: "key", c, down: false });
+        }
     }
     if (down) pressed.current.add(code);
     else pressed.current.delete(code);
@@ -259,12 +305,7 @@ export default forwardRef<RdpHandle, Props>(function RdpTab(
         height={1}
         onKeyDown={(e) => key(e, true)}
         onKeyUp={(e) => key(e, false)}
-        onBlur={() => {
-          // solta o que ficou apertado (ex.: Alt ao trocar de janela)
-          const n = id();
-          if (n !== null) for (const c of pressed.current) void send(n, { t: "key", c, down: false });
-          pressed.current.clear();
-        }}
+        onBlur={() => releaseAll.current()}
         onContextMenu={(e) => e.preventDefault()}
         onMouseMove={(e) => {
           // um movimento por quadro de tela basta

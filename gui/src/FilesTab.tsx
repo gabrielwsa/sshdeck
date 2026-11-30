@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { t } from "./i18n";
 import { Confirm, Modal } from "./modals";
-import { ICON } from "./ui";
+import { Connecting, ICON } from "./ui";
 
 /** Uma coluna: o computador (remote = false) ou o servidor. */
 type Pane = {
@@ -609,6 +609,7 @@ export default function FilesTab({
           <span>{t("files.name")}</span>
           <span className="num">{t("files.size")}</span>
           <span>{t("files.modified")}</span>
+          {p.loading && <div className="fload" role="progressbar" aria-label={t("transfer.loading")} />}
         </div>
         <div
           ref={lists[s]}
@@ -620,9 +621,11 @@ export default function FilesTab({
           {p.error ? (
             <div className="fmsg red">{p.error}</div>
           ) : remote && rid === null ? (
-            <div className="fmsg">
-              <span className="nf spin">{ICON.spinner}</span> {t("info.connecting")}
-            </div>
+            <Connecting
+              icon={proto === "ftp" ? ICON.globe : ICON.server}
+              title={t("info.connecting_to", { alias })}
+              sub={proto.toUpperCase()}
+            />
           ) : !list.length && !p.loading ? (
             <div className="fmsg faint">{t("files.empty")}</div>
           ) : (
@@ -670,7 +673,7 @@ export default function FilesTab({
             ? t("files.count_of", { n: list.length, total: p.total })
             : t("files.count", { n: p.total })}
           {p.sel.length > 0 && ` · ${t("files.selected", { n: p.sel.length })}`}
-          {p.loading && <span className="nf spin">{ICON.spinner}</span>}
+          {p.loading && <span className="floading">{t("transfer.loading")}</span>}
           <span className="spacer" />
           <label className="flimit" title={t("files.limit_hint")}>
             {t("files.limit")}

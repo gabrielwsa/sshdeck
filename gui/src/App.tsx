@@ -24,6 +24,8 @@ import {
 import { loadTranslations, t } from "./i18n";
 import Lock from "./Lock";
 import {
+  AppearanceModal,
+  SettingsModal,
   Confirm,
   HelpModal,
   HostFormModal,
@@ -37,6 +39,7 @@ import { UpdatePill, useUpdate } from "./Update";
 import FilesTab from "./FilesTab";
 import { TransferMenu } from "./TransferMenu";
 import type { FileProto } from "./api";
+import { applyTheme, loadLayout, loadTheme, saveLayout, type HostLayout, type ThemeId } from "./theme";
 
 /** Largura da barra lateral (px): padrão e limites do arraste. */
 const SIDE_DEFAULT = 272;
@@ -109,6 +112,8 @@ type ModalState =
   | { kind: "lang" }
   | { kind: "rekey" }
   | { kind: "help" }
+  | { kind: "appearance" }
+  | { kind: "settings" }
   | { kind: "update" }
   | { kind: "quit" };
 
@@ -129,6 +134,9 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       return new Set();
     }
   });
+  /** lista de hosts em pastas por tipo ou simples (como antes das pastas) */
+  const [layout, setLayout] = useState<HostLayout>(loadLayout);
+  const [theme, setTheme] = useState<ThemeId>(loadTheme);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [active, setActive] = useState(0);
   const [view, setView] = useState<View>("host");
@@ -229,25 +237,42 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     if (view === "session") setXferMenu(false);
   }, [view]);
 
-  /** Grupos automáticos por tipo, na ordem de KINDS; só os que têm hosts depois do filtro. */
-  const groups = useMemo(() => {
+  const grouped = layout === "groups";
+  /** hosts que passam no filtro, na ordem da lista que veio do cofre */
+  const matching = useMemo(() => {
     const q = query.toLowerCase();
-    const match = (h: Host) =>
-      !q ||
-      h.alias.toLowerCase().includes(q) ||
-      h.hostname.toLowerCase().includes(q) ||
-      h.user.toLowerCase().includes(q);
-    return KINDS.map((kind) => ({
-      kind,
-      hosts: hosts.filter((h) => h.kind === kind && match(h)),
-      // com busca, os grupos com resultado abrem sozinhos
-      open: !!q || !collapsed.has(kind),
-    })).filter((g) => g.hosts.length > 0);
-  }, [hosts, query, collapsed]);
-  /** todos os hosts que passam no filtro, na ordem dos grupos */
-  const visible = useMemo(() => groups.flatMap((g) => g.hosts), [groups]);
+    return hosts.filter(
+      (h) =>
+        !q ||
+        h.alias.toLowerCase().includes(q) ||
+        h.hostname.toLowerCase().includes(q) ||
+        h.user.toLowerCase().includes(q),
+    );
+  }, [hosts, query]);
+  /** Grupos automáticos por tipo, na ordem de KINDS; só os que têm hosts depois do filtro.
+   *  Na lista simples não há grupos. */
+  const groups = useMemo(
+    () =>
+      grouped
+        ? KINDS.map((kind) => ({
+            kind,
+            hosts: matching.filter((h) => h.kind === kind),
+            // com busca, os grupos com resultado abrem sozinhos
+            open: !!query || !collapsed.has(kind),
+          })).filter((g) => g.hosts.length > 0)
+        : [],
+    [grouped, matching, query, collapsed],
+  );
+  /** todos os hosts que passam no filtro, na ordem em que aparecem */
+  const visible = useMemo(
+    () => (grouped ? groups.flatMap((g) => g.hosts) : matching),
+    [grouped, groups, matching],
+  );
   /** os que aparecem na lista (grupo aberto): é por eles que as setas andam */
-  const navList = useMemo(() => groups.flatMap((g) => (g.open ? g.hosts : [])), [groups]);
+  const navList = useMemo(
+    () => (grouped ? groups.flatMap((g) => (g.open ? g.hosts : [])) : matching),
+    [grouped, groups, matching],
+  );
 
   useEffect(() => localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed])), [collapsed]);
 
@@ -557,7 +582,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       else if (k === "ArrowUp" || k === "k") move(-1);
       else if ((k === "Home" || k === "g") && navList.length) select(navList[0].alias);
       else if ((k === "End" || k === "G") && navList.length) select(navList[navList.length - 1].alias);
-      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query)
+      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query && grouped)
         // ←/→ recolhem/abrem o grupo do host selecionado
         toggleGroup(current.kind, k === "ArrowRight");
       else if (k === "/") search.current?.focus();
@@ -567,6 +592,8 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       else if (k === "L") setModal({ kind: "lang" });
       else if (k === "P") setModal({ kind: "rekey" });
       else if (k === "?") setModal({ kind: "help" });
+      else if (k === "T") setModal({ kind: "appearance" });
+      else if (k === ",") setModal({ kind: "settings" });
       else if (!current) handled = false;
       else if (k === "Enter" || k === "s") connect(current);
       else if (k === "x") closeSession(current.alias);
@@ -655,6 +682,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       <div className="body">
         <aside className="sidebar" style={{ width: sideWidth }}>
           <div className="brand">
+            <span className="nf logo">{ICON.ssh}</span>
             <span className="name">sshdeck</span>
             <span className="count">{t("gui.hosts_n", { n: hosts.length })}</span>
           </div>
@@ -670,7 +698,22 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
             />
             {!query && <kbd>/</kbd>}
           </label>
-          <div className="host-list">
+          <div className={`host-list${grouped ? "" : " flat"}`}>
+            {!grouped &&
+              matching.map((h) => (
+                <HostItem
+                  key={h.alias}
+                  h={h}
+                  selected={h.alias === current?.alias}
+                  unfocused={termFocus}
+                  connection={connection(h.alias)}
+                  onClick={() => {
+                    select(h.alias);
+                    setTermFocus(false);
+                  }}
+                  onOpen={() => connect(h)}
+                />
+              ))}
             {groups.map((g) => (
               <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
                 <button
@@ -723,29 +766,12 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
             >
               <span className="nf">{ICON.plus}</span> {t("gui.new_host")}
             </button>
-            <button className="icon-btn" title={`${t("gui.import")} (i)`} onClick={importHosts}>
-              {ICON.import}
-            </button>
             <button
               className="icon-btn"
-              title={`${t("gui.language")} (L)`}
-              onClick={() => setModal({ kind: "lang" })}
+              title={`${t("gui.settings")} (,)`}
+              onClick={() => setModal({ kind: "settings" })}
             >
-              {ICON.language}
-            </button>
-            <button
-              className="icon-btn"
-              title={`${t("gui.change_master")} (P)`}
-              onClick={() => setModal({ kind: "rekey" })}
-            >
-              {ICON.key}
-            </button>
-            <button
-              className="icon-btn"
-              title={`${t("gui.shortcuts")} (?)`}
-              onClick={() => setModal({ kind: "help" })}
-            >
-              {ICON.question}
+              {ICON.gear}
             </button>
           </div>
         </aside>
@@ -770,7 +796,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
                 return (
                   <div
                     key={s.key}
-                    className={`tab${isActive ? " active" : ""}${isActive && termFocus ? " focused" : ""}${s.ended ? " ended" : ""}`}
+                    className={`tab k-${copyid ? "copyid" : files ? (s.proto ?? "sftp") : (h?.kind ?? "ssh")}${isActive ? " active" : ""}${isActive && termFocus ? " focused" : ""}${s.ended ? " ended" : ""}`}
                     title={copyid ? `ssh-copy-id ${s.alias}` : files ? `${proto} ${s.alias}` : `ssh ${s.alias}`}
                     onMouseDown={() => goToSession(i)}
                   >
@@ -945,7 +971,8 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       </div>
 
       <footer className="statusbar">
-        <span>
+        <span className="left">
+          <span className={`status-dot${openCount > 0 ? " on" : ""}`} />
           {t("gui.hosts_n", { n: hosts.length })}
           {openCount > 0 && ` · ${t("gui.sessions_n", { n: openCount })}`}
         </span>
@@ -1068,6 +1095,32 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         />
       )}
       {modal?.kind === "help" && <HelpModal update={update} onClose={() => setModal(null)} />}
+      {modal?.kind === "settings" && (
+        <SettingsModal
+          onClose={() => setModal(null)}
+          onPick={(id) => {
+            if (id === "import") {
+              setModal(null);
+              importHosts();
+            } else setModal({ kind: id });
+          }}
+        />
+      )}
+      {modal?.kind === "appearance" && (
+        <AppearanceModal
+          theme={theme}
+          layout={layout}
+          onTheme={(id) => {
+            applyTheme(id);
+            setTheme(id);
+          }}
+          onLayout={(l) => {
+            saveLayout(l);
+            setLayout(l);
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.kind === "update" && (
         <Confirm
           title={t("gui.upd_title")}
@@ -1135,7 +1188,7 @@ function HostItem({
   return (
     <div
       ref={ref}
-      className={`host-item${selected ? " sel" : ""}${selected && unfocused ? " unfocused" : ""}`}
+      className={`host-item k-${h.kind}${selected ? " sel" : ""}${selected && unfocused ? " unfocused" : ""}`}
       onMouseDown={onClick}
       onDoubleClick={onOpen}
     >
@@ -1334,12 +1387,18 @@ function HostDetail({
 
         <div className="sections">
           <section className="section">
-            <h2>{t("gui.access")}</h2>
+            <h2>
+              <span className="nf h2-icon c-accent">{ICON.key}</span>
+              {t("gui.access")}
+            </h2>
             <KV rows={accessRows(h)} />
           </section>
           {ssh && (
             <section className="section">
-              <h2>{t("gui.server")}</h2>
+              <h2>
+              <span className="nf h2-icon c-blue">{ICON.server}</span>
+              {t("gui.server")}
+            </h2>
               {server ? (
                 <KV rows={server} />
               ) : (
@@ -1355,7 +1414,10 @@ function HostDetail({
             </section>
           )}
           <section className="section">
-            <h2>{t("gui.activity")}</h2>
+            <h2>
+              <span className="nf h2-icon c-yellow">{ICON.clock}</span>
+              {t("gui.activity")}
+            </h2>
             <KV
               rows={[
                 [t("info.last"), h.lastUsed ? ago(h.lastUsed) : faint(t("info.never")), true],
@@ -1365,12 +1427,16 @@ function HostDetail({
             />
           </section>
           <section className="section">
-            <h2>{t("field.notes")}</h2>
+            <h2>
+              <span className="nf h2-icon c-purple">{ICON.note}</span>
+              {t("field.notes")}
+            </h2>
             {h.notes ? <div className="notes">{h.notes}</div> : <div className="faint">{t("gui.no_notes")}</div>}
           </section>
           {(ssh || h.kind === "sftp") && (
             <section className="section wide">
               <h2>
+                <span className="nf h2-icon c-green">{ICON.code}</span>
                 {t("gui.ssh_config")}
                 <span className="h2-note mono">~/.ssh/sshdeck.conf</span>
               </h2>
@@ -1444,18 +1510,27 @@ function SessionPanel({
       </div>
 
       <section className="section">
-        <h2>{t("gui.access")}</h2>
+        <h2>
+              <span className="nf h2-icon c-accent">{ICON.key}</span>
+              {t("gui.access")}
+            </h2>
         <KV rows={accessRows(h)} />
       </section>
       {server && (
         <section className="section">
-          <h2>{t("gui.server")}</h2>
+          <h2>
+              <span className="nf h2-icon c-blue">{ICON.server}</span>
+              {t("gui.server")}
+            </h2>
           <KV rows={server} />
         </section>
       )}
       {h.notes && (
         <section className="section">
-          <h2>{t("field.notes")}</h2>
+          <h2>
+              <span className="nf h2-icon c-purple">{ICON.note}</span>
+              {t("field.notes")}
+            </h2>
           <div className="notes">{h.notes}</div>
         </section>
       )}

@@ -2,31 +2,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { sshClose, sshOpen, sshResize, sshWrite } from "./api";
+import { termTheme } from "./theme";
 
-// cores do esquema Breeze do Konsole
-const THEME = {
-  background: "#1e1f22",
-  foreground: "#fcfcfc",
-  cursor: "#fcfcfc",
-  cursorAccent: "#1e1f22",
-  selectionBackground: "#3daee966",
-  black: "#2b2d31",
-  red: "#ed1515",
-  green: "#11d116",
-  yellow: "#f67400",
-  blue: "#1d99f3",
-  magenta: "#9b59b6",
-  cyan: "#1abc9c",
-  white: "#fcfcfc",
-  brightBlack: "#7f8c8d",
-  brightRed: "#c0392b",
-  brightGreen: "#1cdc9a",
-  brightYellow: "#fdbc4b",
-  brightBlue: "#3daee9",
-  brightMagenta: "#8e44ad",
-  brightCyan: "#16a085",
-  brightWhite: "#ffffff",
-};
 
 export type TermHandle = {
   /** id da sessão no Rust (null enquanto o ssh não abriu) */
@@ -78,7 +55,8 @@ export default forwardRef<TermHandle, Props>(function Terminal(
       lineHeight: 1.0,
       cursorBlink: false,
       scrollback: 5000,
-      theme: THEME,
+      // fundo, texto e cursor seguem o tema da janela; as cores ANSI são as do Breeze (Konsole)
+      theme: termTheme(),
       allowProposedApi: true,
     });
     const fitAddon = new FitAddon();
@@ -125,10 +103,15 @@ export default forwardRef<TermHandle, Props>(function Terminal(
       if (box.current?.offsetParent) fitAddon.fit();
     });
     observer.observe(box.current!);
+    const retheme = () => {
+      xterm.options.theme = termTheme();
+    };
+    window.addEventListener("sshdeck-theme", retheme);
 
     return () => {
       closed = true;
       observer.disconnect();
+      window.removeEventListener("sshdeck-theme", retheme);
       input.dispose();
       resize.dispose();
       scrolled.dispose();

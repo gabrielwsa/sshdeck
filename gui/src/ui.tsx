@@ -47,6 +47,7 @@ export const ICON = {
   upload: "\uf093",
   check: "\uf00c",
   question: "\uf128",
+  gear: "\uf013",
   language: "\uf1ab",
   import: "\uf0ed",
   spinner: "\uf110",
@@ -63,6 +64,11 @@ export const ICON = {
   server: "\uf233",
   laptop: "\uf109",
   globe: "\uf0ac",
+  palette: "\uf1fc", // pincel
+  clock: "\uf017",
+  note: "\uf249",
+  code: "\uf121",
+  list: "\uf03a",
 };
 
 /** Coluna "Extra": chave do SSH/SFTP ou domínio/túnel do RDP/SMB. */

@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { t } from "./i18n";
 import { ICON, KIND_ICON, KIND_LABEL, KINDS } from "./ui";
+import { THEMES, type HostLayout, type ThemeId } from "./theme";
 
 /** Janela modal: Esc fecha (o App ignora as teclas enquanto ela está aberta). */
 export function Modal({
@@ -703,6 +704,8 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
     ["i", t("help.i")],
     ["P", t("help.rekey")],
     ["L", t("help.lang")],
+    ["T", t("help.appearance")],
+    [",", t("gui.settings")],
     ["Tab", t("help.tab")],
     ["↑/↓ j/k", t("help.nav")],
     ["←/→", t("help.group")],
@@ -756,6 +759,137 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
           <h4 style={{ marginTop: 18 }}>{t("help.tip_key")}</h4>
           <p className="muted">{t("help.tip")}</p>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** ←/→/↑/↓ passam o foco para o botão vizinho (seletor de tema e de lista). */
+function arrowFocus(e: React.KeyboardEvent<HTMLElement>) {
+  const next = e.key === "ArrowRight" || e.key === "ArrowDown";
+  if (!next && e.key !== "ArrowLeft" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const sib = next ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+  (sib as HTMLElement | null)?.focus();
+}
+
+/** Aparência: o jeito da lista de hosts e o esquema de cores (vale na hora). */
+export function AppearanceModal({
+  theme,
+  layout,
+  onTheme,
+  onLayout,
+  onClose,
+}: {
+  theme: ThemeId;
+  layout: HostLayout;
+  onTheme: (id: ThemeId) => void;
+  onLayout: (l: HostLayout) => void;
+  onClose: () => void;
+}) {
+  const layouts: [HostLayout, string, string, string][] = [
+    ["groups", ICON.folderOpen, t("gui.layout_groups"), t("gui.layout_groups_note")],
+    ["flat", ICON.list, t("gui.layout_flat"), t("gui.layout_flat_note")],
+  ];
+  return (
+    <Modal
+      title={t("gui.appearance")}
+      width={560}
+      onClose={onClose}
+      footer={
+        <button className="btn primary" onClick={onClose}>
+          <span className="nf">{ICON.check}</span> {t("gui.done")}
+        </button>
+      }
+    >
+      <h4 className="ap-title">{t("gui.layout")}</h4>
+      <div className="layout-pick">
+        {layouts.map(([id, icon, name, note]) => (
+          <button
+            key={id}
+            className={`layout-opt${layout === id ? " on" : ""}`}
+            autoFocus={layout === id}
+            onClick={() => onLayout(id)}
+            onKeyDown={arrowFocus}
+          >
+            <span className="nf layout-ico">{icon}</span>
+            <span className="layout-text">
+              <span className="layout-name">{name}</span>
+              <span className="layout-note">{note}</span>
+            </span>
+            {layout === id && <span className="nf accent-text">{ICON.check}</span>}
+          </button>
+        ))}
+      </div>
+      <h4 className="ap-title">{t("gui.theme")}</h4>
+      <div className="theme-pick">
+        {THEMES.map(({ id, preview: p }) => (
+          <button
+            key={id}
+            className={`theme-opt${theme === id ? " on" : ""}`}
+            style={{ "--sw-accent": p.accent } as React.CSSProperties}
+            title={t(`theme.${id}`)}
+            onClick={() => onTheme(id)}
+            onKeyDown={arrowFocus}
+          >
+            <span className="swatch" style={{ background: p.bg }}>
+              <span className="sw-side" style={{ background: p.side }}>
+                <span className="sw-row" style={{ background: p.accent }} />
+                <span className="sw-row" style={{ background: p.elev }} />
+                <span className="sw-row" style={{ background: p.elev }} />
+              </span>
+              <span className="sw-main">
+                <span className="sw-bar" style={{ background: p.accent }} />
+                <span className="sw-dots">
+                  {p.dots.map((c) => (
+                    <span key={c} style={{ background: c }} />
+                  ))}
+                </span>
+                <span className="sw-card" style={{ background: p.elev }} />
+              </span>
+            </span>
+            <span className="theme-name">
+              {theme === id && <span className="nf">{ICON.check}</span>}
+              {t(`theme.${id}`)}
+            </span>
+          </button>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+type SettingsItem = "appearance" | "lang" | "import" | "rekey" | "help";
+
+/** Engrenagem do rodapé: reúne as opções do app num só lugar. */
+export function SettingsModal({ onPick, onClose }: { onPick: (id: SettingsItem) => void; onClose: () => void }) {
+  const items: [SettingsItem, string, string, string][] = [
+    ["appearance", ICON.palette, t("gui.appearance"), "T"],
+    ["lang", ICON.language, t("gui.language"), "L"],
+    ["import", ICON.import, t("gui.import"), "i"],
+    ["rekey", ICON.key, t("gui.change_master"), "P"],
+    ["help", ICON.question, t("gui.shortcuts"), "?"],
+  ];
+  return (
+    <Modal title={t("gui.settings")} width={400} onClose={onClose}>
+      <div
+        className="settings-list"
+        onKeyDown={(e) => {
+          // ↑/↓ andam entre as opções; Enter abre a selecionada
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          const all = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+          const i = all.indexOf(document.activeElement as HTMLButtonElement);
+          all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
+        }}
+      >
+        {items.map(([id, icon, label, key], i) => (
+          <button key={id} className="settings-item" autoFocus={i === 0} onClick={() => onPick(id)}>
+            <span className="nf">{icon}</span>
+            <span className="settings-label">{label}</span>
+            <kbd>{key}</kbd>
+          </button>
+        ))}
       </div>
     </Modal>
   );

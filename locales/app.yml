@@ -1275,10 +1275,72 @@ gui.group_expand:
   en: "Expand folder (→)"
   es: "Abrir carpeta (→)"
 help.group:
-  pt: "recolher / abrir a pasta do host"
-  en: "collapse / expand the host's folder"
-  es: "contraer / abrir la carpeta del host"
+  pt: "recolher / abrir a pasta do host (pastas por tipo)"
+  en: "collapse / expand the host's folder (folders by type)"
+  es: "contraer / abrir la carpeta del host (carpetas por tipo)"
 ph.ftp_user:
   pt: "vazio = anonymous"
   en: "empty = anonymous"
   es: "vacío = anonymous"
+
+# --- aparência (tema e lista de hosts) ---
+gui.settings:
+  pt: "Configurações"
+  en: "Settings"
+  es: "Configuración"
+gui.appearance:
+  pt: "Aparência"
+  en: "Appearance"
+  es: "Apariencia"
+gui.layout:
+  pt: "Lista de hosts"
+  en: "Host list"
+  es: "Lista de hosts"
+gui.layout_groups:
+  pt: "Pastas por tipo"
+  en: "Folders by type"
+  es: "Carpetas por tipo"
+gui.layout_groups_note:
+  pt: "SSH, RDP, SFTP, FTP e SMB em pastas que abrem e fecham (←/→)"
+  en: "SSH, RDP, SFTP, FTP and SMB in folders you can collapse (←/→)"
+  es: "SSH, RDP, SFTP, FTP y SMB en carpetas que se abren y cierran (←/→)"
+gui.layout_flat:
+  pt: "Lista simples"
+  en: "Simple list"
+  es: "Lista simple"
+gui.layout_flat_note:
+  pt: "Todos os hosts numa lista só, sem pastas"
+  en: "All hosts in a single list, no folders"
+  es: "Todos los hosts en una sola lista, sin carpetas"
+gui.theme:
+  pt: "Cores"
+  en: "Colors"
+  es: "Colores"
+gui.done:
+  pt: "Pronto"
+  en: "Done"
+  es: "Listo"
+theme.graphite:
+  pt: "Grafite"
+  en: "Graphite"
+  es: "Grafito"
+theme.ocean:
+  pt: "Oceano"
+  en: "Ocean"
+  es: "Océano"
+theme.purple:
+  pt: "Roxo"
+  en: "Purple"
+  es: "Morado"
+theme.forest:
+  pt: "Floresta"
+  en: "Forest"
+  es: "Bosque"
+theme.wine:
+  pt: "Vinho"
+  en: "Wine"
+  es: "Vino"
+help.appearance:
+  pt: "aparência: cores e jeito da lista"
+  en: "appearance: colors and list layout"
+  es: "apariencia: colores y forma de la lista"

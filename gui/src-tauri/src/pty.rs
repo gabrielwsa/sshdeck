@@ -16,6 +16,7 @@ impl Pty {
     /// `ssh alias` no PTY.
     pub fn ssh(
         alias: &str,
+        askpass: Option<(&std::path::Path, &str)>,
         rows: u16,
         cols: u16,
         on_data: Channel<InvokeResponseBody>,
@@ -23,6 +24,13 @@ impl Pty {
     ) -> Result<Self> {
         let mut cmd = CommandBuilder::new("ssh");
         cmd.arg(alias);
+        // senha salva: o próprio sshdeck responde ao prompt do ssh (SSH_ASKPASS), sem passar
+        // pela área de transferência; fingerprint e passphrase continuam no terminal
+        if let Some((exe, password)) = askpass {
+            cmd.env("SSH_ASKPASS", exe);
+            cmd.env("SSH_ASKPASS_REQUIRE", "force");
+            cmd.env(sshdeck_core::askpass::PASSWORD_ENV, password);
+        }
         Self::spawn(cmd, rows, cols, on_data, on_exit)
     }
 

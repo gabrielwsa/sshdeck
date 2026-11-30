@@ -673,10 +673,13 @@ fn ssh_open(
     on_exit: Channel<()>,
 ) -> Res<u32> {
     // hosts só de arquivos também estão no ssh config (SFTP), mas não abrem terminal
-    if host_clone(&state, &alias)?.kind != Kind::Ssh {
+    let host = host_clone(&state, &alias)?;
+    if host.kind != Kind::Ssh {
         return Err(lang::tr("st.ssh_only"));
     }
-    let pty = Pty::ssh(&alias, rows, cols, on_data, on_exit).map_err(err)?;
+    let exe = std::env::current_exe().map_err(err)?;
+    let saved = (!host.password.is_empty()).then_some((exe.as_path(), host.password.as_str()));
+    let pty = Pty::ssh(&alias, saved, rows, cols, on_data, on_exit).map_err(err)?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.ptys.lock().unwrap().insert(id, pty);
     Ok(id)

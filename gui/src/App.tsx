@@ -372,7 +372,6 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       addTab(h.alias, "rdp");
       return;
     }
-    if (h.hasPassword) void copy(h);
     addTab(h.alias, "ssh");
     markUsed(h.alias)
       .then(setHosts)

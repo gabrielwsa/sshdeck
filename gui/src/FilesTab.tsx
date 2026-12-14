@@ -17,6 +17,7 @@ import {
 import { t } from "./i18n";
 import { Confirm, Modal } from "./modals";
 import { Connecting, ICON } from "./ui";
+import { Select } from "./Select";
 
 /** Uma coluna: o computador (remote = false) ou o servidor. */
 type Pane = {
@@ -677,13 +678,12 @@ export default function FilesTab({
           <span className="spacer" />
           <label className="flimit" title={t("files.limit_hint")}>
             {t("files.limit")}
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-              {LIMITS.map((n) => (
-                <option key={n} value={n}>
-                  {n === 0 ? t("files.all") : n}
-                </option>
-              ))}
-            </select>
+            <Select
+              small
+              value={limit}
+              onChange={setLimit}
+              options={LIMITS.map((n) => ({ value: n, label: n === 0 ? t("files.all") : String(n) }))}
+            />
           </label>
         </div>
       </div>

@@ -19,6 +19,7 @@ import {
 import { t } from "./i18n";
 import { ICON, KIND_ICON, KIND_LABEL, KINDS } from "./ui";
 import { THEMES, type HostLayout, type ThemeId } from "./theme";
+import { Select } from "./Select";
 
 /** Janela modal: Esc fecha (o App ignora as teclas enquanto ela está aberta). */
 export function Modal({
@@ -237,21 +238,16 @@ export function HostFormModal({
       >
         <div className="form-row">
           <span className="form-label">{t("field.kind")}</span>
-          <div className="select-wrap">
-            <span className={`nf kind-ico k-${hostKind(kind)}`}>{KIND_ICON[hostKind(kind)]}</span>
-            <select
-              className="input"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as FormKind)}
-            >
-              {KINDS.map((k) => (
-                <option key={k} value={formKind(k)}>
-                  {KIND_LABEL[k]} — {t(`kind.${k}`)}
-                </option>
-              ))}
-            </select>
-            <span className="nf chevron">{ICON.chevronDown}</span>
-          </div>
+          <Select
+            value={kind}
+            onChange={(v) => setKind(v)}
+            options={KINDS.map((k) => ({
+              value: formKind(k),
+              label: `${KIND_LABEL[k]} — ${t(`kind.${k}`)}`,
+              icon: KIND_ICON[k],
+              iconClass: `k-${k}`,
+            }))}
+          />
         </div>
         {field(t("field.alias"), "alias", { autoFocus: !editing, placeholder: "prod" })}
         {field(t("field.hostname"), "hostname", { mono: true, placeholder: "192.168.0.10" })}

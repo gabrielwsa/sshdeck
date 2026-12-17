@@ -30,6 +30,7 @@ import {
   SettingsModal,
   Confirm,
   HelpModal,
+  AboutModal,
   HostFormModal,
   LangModal,
   RekeyModal,
@@ -121,6 +122,7 @@ type ModalState =
   | { kind: "lang" }
   | { kind: "rekey" }
   | { kind: "help" }
+  | { kind: "about" }
   | { kind: "appearance" }
   | { kind: "settings" }
   | { kind: "palette" }
@@ -876,6 +878,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       ["rekey", ICON.key, t("gui.change_master"), "P", () => setModal({ kind: "rekey" })],
       ["help", ICON.question, t("gui.shortcuts"), "?", () => setModal({ kind: "help" })],
       ["settings", ICON.gear, t("gui.settings"), ",", () => setModal({ kind: "settings" })],
+      ["about", ICON.info, t("gui.about"), "", () => setModal({ kind: "about" })],
     ];
     for (const [id, icon, title, key, run] of app)
       items.push({ id: `app:${id}`, group: "app", icon, title, key, search: title, run: () => run() });
@@ -1387,7 +1390,8 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
           }}
         />
       )}
-      {modal?.kind === "help" && <HelpModal update={update} onClose={() => setModal(null)} />}
+      {modal?.kind === "help" && <HelpModal onClose={() => setModal(null)} />}
+      {modal?.kind === "about" && <AboutModal update={update} onRestart={restartToUpdate} onClose={() => setModal(null)} />}
       {modal?.kind === "settings" && (
         <SettingsModal
           onClose={() => setModal(null)}

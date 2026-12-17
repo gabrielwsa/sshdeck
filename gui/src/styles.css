@@ -1330,3 +1330,23 @@ textarea.input { height: auto; padding: 7px 10px; resize: vertical; line-height:
 .settings-item .nf { color: var(--accent); text-align: center; }
 .settings-item:hover, .settings-item:focus-visible { background: var(--bg-hover); border-color: var(--border-strong); outline: none; }
 .settings-item kbd { color: var(--muted); }
+
+/* Sobre */
+.about { display: flex; gap: 14px; align-items: flex-start; }
+.about-logo { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 11px; font-size: 20px; background: var(--accent); color: var(--on-accent, var(--bg)); }
+.about-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.about-text b { font-size: 16px; }
+.about-text .mono { font-size: 12px; color: var(--muted); }
+.about-text .faint { color: var(--faint); }
+.about-text p { margin: 8px 0 6px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.about-result { margin: 12px 0 0 58px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--fg); }
+/* nova versão / baixando / pronta para instalar */
+.about-upd { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-items: start; margin: 14px 0 0 58px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.about-upd > .nf { color: var(--accent); text-align: center; line-height: 20px; }
+.about-upd > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.about-upd b { font-size: 13px; font-weight: 600; line-height: 20px; }
+.about-upd span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.about-upd.bad { background: color-mix(in srgb, var(--red) 10%, transparent); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
+.about-upd.bad > .nf { color: var(--red); }
+.about-bar { display: block; height: 5px; margin-top: 4px; border-radius: 3px; overflow: hidden; background: var(--bg-elev); }
+.about-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.3s; }

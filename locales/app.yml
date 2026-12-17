@@ -763,6 +763,14 @@ gui.change_master:
   pt: "Trocar senha mestra"
   en: "Change master password"
   es: "Cambiar contraseña maestra"
+gui.about:
+  pt: "Sobre o sshdeck"
+  en: "About sshdeck"
+  es: "Acerca de sshdeck"
+gui.about_desc:
+  pt: "Terminais SSH, RDP e arquivos (SFTP, FTP e SMB) num lugar só."
+  en: "SSH terminals, RDP and files (SFTP, FTP and SMB) in one place."
+  es: "Terminales SSH, RDP y archivos (SFTP, FTP y SMB) en un solo lugar."
 gui.shortcuts:
   pt: "Atalhos"
   en: "Shortcuts"

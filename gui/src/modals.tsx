@@ -10,6 +10,7 @@ import {
   transferDefaults,
   transferStart,
   updateCheck,
+  updateDownload,
   vaultRekey,
   type Host,
   type HostForm,
@@ -670,21 +671,7 @@ export function RekeyModal({ onDone, onClose }: { onDone: (msg: string) => void;
   );
 }
 
-export function HelpModal({ update, onClose }: { update: UpdateStatus | null; onClose: () => void }) {
-  const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState("");
-  function check() {
-    setChecking(true);
-    setResult("");
-    updateCheck()
-      .then((s) => {
-        if (s.state === "available") setResult(t("gui.upd_found", { v: s.version ?? "" }));
-        else if (s.state === "none") setResult(t("gui.upd_none", { v: s.current }));
-        else if (s.state === "error") setResult(t("gui.upd_error", { e: s.error ?? "" }));
-        else if (s.state === "ready") setResult(t("gui.upd_ready", { v: s.version ?? "" }));
-      }, (e) => setResult(t("gui.upd_error", { e: String(e) })))
-      .finally(() => setChecking(false));
-  }
+export function HelpModal({ onClose }: { onClose: () => void }) {
   const list: [string, string][] = [
     ["Ctrl+K", t("help.ctrlk")],
     ["Enter", t("gui.help_enter")],
@@ -733,18 +720,6 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
       title={t("gui.shortcuts")}
       width={640}
       onClose={onClose}
-      footer={
-        <>
-          <span className="footer-note">
-            sshdeck {update ? t("gui.upd_version", { v: update.current }) : ""}
-            {result && <> · {result}</>}
-          </span>
-          <button className="btn" disabled={checking} onClick={check}>
-            <span className={`nf${checking ? " spin" : ""}`}>{checking ? ICON.spinner : ICON.refresh}</span>{" "}
-            {checking ? t("gui.upd_checking") : t("gui.upd_check")}
-          </button>
-        </>
-      }
     >
       <div className="help-cols">
         <div>
@@ -858,7 +833,7 @@ export function AppearanceModal({
   );
 }
 
-type SettingsItem = "appearance" | "lang" | "import" | "rekey" | "help";
+type SettingsItem = "appearance" | "lang" | "import" | "rekey" | "help" | "about";
 
 /** Uma linha da paleta Ctrl+K. */
 export type PaletteItem = {
@@ -1000,6 +975,118 @@ export function CommandPalette({
 }
 
 /** Engrenagem do rodapé: reúne as opções do app num só lugar. */
+/** Sobre o programa: versão, busca de atualizações e, achando uma, baixar e instalar sem sair daqui. */
+export function AboutModal({
+  update,
+  onRestart,
+  onClose,
+}: {
+  update: UpdateStatus | null;
+  onRestart: () => void;
+  onClose: () => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [found, setFound] = useState<UpdateStatus | null>(null);
+  function check() {
+    setChecking(true);
+    setMsg("");
+    updateCheck()
+      .then((s) => {
+        // nova versão: o estado (abaixo) mostra o botão de atualizar
+        setFound(s);
+        if (s.state === "none") setMsg(t("gui.upd_none", { v: s.current }));
+        else if (s.state === "error") setMsg(t("gui.upd_error", { e: s.error ?? "" }));
+      }, (e) => setMsg(t("gui.upd_error", { e: String(e) })))
+      .finally(() => setChecking(false));
+  }
+  // o evento do Rust manda no estado; a resposta da busca cobre o intervalo até ele chegar
+  const busy = (x: UpdateStatus | null) => !!x && ["available", "downloading", "ready", "installing"].includes(x.state);
+  const s = busy(update) ? update : busy(found) ? found : update;
+  const v = s?.version ?? "";
+  const checkBtn = (primary: boolean) => (
+    <button className={`btn${primary ? " primary" : ""}`} autoFocus={primary} disabled={checking} onClick={check}>
+      <span className={`nf${checking ? " spin" : ""}`}>{checking ? ICON.spinner : ICON.refresh}</span>{" "}
+      {checking ? t("gui.upd_checking") : t("gui.upd_check")}
+    </button>
+  );
+
+  // o que fazer com a nova versão, seguindo o estado ao vivo do atualizador
+  let status: React.ReactNode = msg ? <p className="about-result">{msg}</p> : null;
+  let action: React.ReactNode = checkBtn(true);
+  if (s?.state === "available") {
+    status = (
+      <div className="about-upd">
+        <span className="nf">{ICON.download}</span>
+        <div>
+          <b>{t("gui.upd_found", { v })}</b>
+          <span>{s.error ? t("gui.upd_failed", { e: s.error }) : s.mode === "auto" ? t("gui.upd_hint_auto") : t("gui.upd_hint_manual")}</span>
+        </div>
+      </div>
+    );
+    action = (
+      <>
+        {checkBtn(false)}
+        <button className="btn primary" autoFocus onClick={() => void updateDownload()}>
+          <span className="nf">{ICON.download}</span>{" "}
+          {s.error ? t("gui.upd_retry", { v }) : s.mode === "auto" ? t("gui.upd_available", { v }) : t("gui.upd_manual", { v })}
+        </button>
+      </>
+    );
+  } else if (s?.state === "downloading") {
+    status = (
+      <div className="about-upd">
+        <span className="nf spin">{ICON.spinner}</span>
+        <div>
+          <b>{t("gui.upd_downloading", { p: s.percent })}</b>
+          <span className="about-bar"><i style={{ width: `${s.percent}%` }} /></span>
+        </div>
+      </div>
+    );
+    action = null;
+  } else if (s?.state === "ready") {
+    status = (
+      <div className={`about-upd${s.error ? " bad" : ""}`}>
+        <span className="nf">{ICON.refresh}</span>
+        <div>
+          <b>{t("gui.upd_found", { v })}</b>
+          <span>{s.error ?? (s.needsPassword ? t("gui.upd_hint_ready_pw") : t("gui.upd_hint_ready"))}</span>
+        </div>
+      </div>
+    );
+    action = (
+      <button className="btn primary" autoFocus onClick={onRestart}>
+        <span className="nf">{ICON.refresh}</span> {t("gui.upd_ready", { v })}
+      </button>
+    );
+  } else if (s?.state === "installing") {
+    status = (
+      <div className="about-upd">
+        <span className="nf spin">{ICON.spinner}</span>
+        <div>
+          <b>{s.needsPassword ? t("gui.upd_installing_pw") : t("gui.upd_installing")}</b>
+        </div>
+      </div>
+    );
+    action = null;
+  }
+
+  return (
+    <Modal title={t("gui.about")} width={440} onClose={onClose} footer={action ?? undefined}>
+      <div className="about">
+        <div className="about-logo nf">{ICON.ssh}</div>
+        <div className="about-text">
+          <b>sshdeck</b>
+          <span className="mono">{s ? t("gui.upd_version", { v: s.current }) : ""}</span>
+          <p>{t("gui.about_desc")}</p>
+          <span className="mono faint">github.com/gabrielwsa/sshdeck</span>
+        </div>
+      </div>
+      {status}
+    </Modal>
+  );
+}
+
 export function SettingsModal({ onPick, onClose }: { onPick: (id: SettingsItem) => void; onClose: () => void }) {
   const items: [SettingsItem, string, string, string][] = [
     ["appearance", ICON.palette, t("gui.appearance"), "T"],
@@ -1007,6 +1094,7 @@ export function SettingsModal({ onPick, onClose }: { onPick: (id: SettingsItem) 
     ["import", ICON.import, t("gui.import"), "i"],
     ["rekey", ICON.key, t("gui.change_master"), "P"],
     ["help", ICON.question, t("gui.shortcuts"), "?"],
+    ["about", ICON.info, t("gui.about"), ""],
   ];
   return (
     <Modal title={t("gui.settings")} width={400} onClose={onClose}>
@@ -1025,7 +1113,7 @@ export function SettingsModal({ onPick, onClose }: { onPick: (id: SettingsItem) 
           <button key={id} className="settings-item" autoFocus={i === 0} onClick={() => onPick(id)}>
             <span className="nf">{icon}</span>
             <span className="settings-label">{label}</span>
-            <kbd>{key}</kbd>
+            {key && <kbd>{key}</kbd>}
           </button>
         ))}
       </div>

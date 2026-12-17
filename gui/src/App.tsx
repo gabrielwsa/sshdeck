@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   copyPassword,
+  filesCancel,
   hostDelete,
   hostsImport,
   listHosts,
@@ -25,6 +26,7 @@ import { loadTranslations, t } from "./i18n";
 import Lock from "./Lock";
 import {
   AppearanceModal,
+  CommandPalette,
   SettingsModal,
   Confirm,
   HelpModal,
@@ -32,40 +34,47 @@ import {
   LangModal,
   RekeyModal,
   TransferModal,
+  type PaletteItem,
 } from "./modals";
 import Terminal, { type TermHandle } from "./Terminal";
 import RdpTab, { type RdpEvent, type RdpHandle } from "./RdpTab";
 import { UpdatePill, useUpdate } from "./Update";
-import FilesTab from "./FilesTab";
-import { TransferMenu } from "./TransferMenu";
+import FilesTab, { fmtSize, type Job } from "./FilesTab";
 import type { FileProto } from "./api";
 import { applyTheme, loadLayout, loadTheme, saveLayout, type HostLayout, type ThemeId } from "./theme";
-
-/** Largura da barra lateral (px): padrão e limites do arraste. */
-const SIDE_DEFAULT = 272;
-const SIDE_MIN = 240;
-const SIDE_MAX = 560;
-const TOAST_MS = 5000;
-const TOAST_ERROR_MS = 5000;
-const TOAST_MAX = 3;
-/** grupos (tipos) recolhidos na barra lateral */
-const COLLAPSED_KEY = "sshdeck.groups.collapsed";
-let toastSeq = 0;
-type Toast = { id: number; msg: string; at: number; error: boolean };
+import { HostDetail, KV, KindBadge, accessRows, capabilities, type CapId, type Row } from "./HostDetail";
+import { TransferQueue, type QueueItem } from "./TransferQueue";
 import {
   Connecting,
   ICON,
-  KEY_ICON,
   KIND_ICON,
   KIND_LABEL,
   KINDS,
-  ago,
+  agoShort,
   elapsed,
   fileProto,
   hardwareText,
   kernelText,
   localDatetime,
 } from "./ui";
+
+/** Largura da coluna de hosts (px): padrão e limites do arraste. */
+const SIDE_DEFAULT = 268;
+const SIDE_MIN = 220;
+const SIDE_MAX = 520;
+const TOAST_MS = 5000;
+const TOAST_ERROR_MS = 5000;
+const TOAST_MAX = 3;
+/** grupos (tipos) recolhidos na lista de hosts */
+const COLLAPSED_KEY = "sshdeck.groups.collapsed";
+/** filtro rápido da lista (Todos / SSH / RDP / Arquivos) */
+const CHIP_KEY = "sshdeck.hosts.chip";
+type Chip = "all" | "ssh" | "rdp" | "files";
+const CHIPS: Chip[] = ["all", "ssh", "rdp", "files"];
+const chipMatch = (c: Chip, k: HostKind) =>
+  c === "all" || (c === "files" ? fileProto(k) !== null : k === c);
+let toastSeq = 0;
+type Toast = { id: number; msg: string; at: number; error: boolean };
 
 export default function App() {
   const [state, setState] = useState<VaultState | null>(null);
@@ -114,6 +123,7 @@ type ModalState =
   | { kind: "help" }
   | { kind: "appearance" }
   | { kind: "settings" }
+  | { kind: "palette" }
   | { kind: "update" }
   | { kind: "quit" };
 
@@ -123,9 +133,19 @@ const isTyping = (e: KeyboardEvent) =>
   (e.target instanceof HTMLTextAreaElement &&
     !e.target.classList.contains("xterm-helper-textarea"));
 
+/** As cópias de uma aba de arquivos (para a fila de transferências). */
+type TabJobs = { alias: string; jobs: Job[] };
+
+/** Final de um caminho, para caber na fila: "Contabilidad/2026". */
+const tail = (path: string) => path.split("/").filter(Boolean).slice(-2).join("/") || "/";
+
 function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => void }) {
   const [selected, setSelected] = useState<string | null>(hosts[0]?.alias ?? null);
   const [query, setQuery] = useState("");
+  const [chip, setChipState] = useState<Chip>(() => {
+    const saved = localStorage.getItem(CHIP_KEY) as Chip | null;
+    return saved && CHIPS.includes(saved) ? saved : "all";
+  });
   const [collapsed, setCollapsed] = useState<Set<HostKind>>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
@@ -147,19 +167,30 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [transfers, setTransfers] = useState<TransferView[]>([]);
+  /** cópias das abas de arquivos, por aba */
+  const [tabJobs, setTabJobs] = useState<Record<number, TabJobs>>({});
+  /** linhas concluídas que o usuário tirou da fila */
+  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  /** fila de transferências aberta embaixo (rail, tecla t) */
+  const [queueOpen, setQueueOpen] = useState(false);
   const [collecting, setCollecting] = useState<string[]>([]);
   const [sideWidth, setSideWidth] = useState(() => {
     const saved = Number(localStorage.getItem("sidebar-width"));
     return saved >= SIDE_MIN && saved <= SIDE_MAX ? saved : SIDE_DEFAULT;
   });
   const [resizing, setResizing] = useState(false);
-  /** menu "Transferir" aberto (as teclas vão para ele) */
+  /** menu "Arquivos" (SFTP/FTP) aberto (as teclas vão para ele) */
   const [xferMenu, setXferMenu] = useState(false);
   const update = useUpdate();
 
+  function setChip(c: Chip) {
+    setChipState(c);
+    localStorage.setItem(CHIP_KEY, c);
+  }
+
   /** Reiniciar para atualizar: com sessões ou transferências abertas, pergunta antes. */
   function restartToUpdate() {
-    if (openCount > 0 || transfers.length > 0) setModal({ kind: "update" });
+    if (openCount > 0 || activeTransfers > 0) setModal({ kind: "update" });
     else void updateInstall();
   }
 
@@ -231,24 +262,58 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   }, [busyBackground]);
 
   useEffect(() => localStorage.setItem("sshdeck.panel", showPanel ? "1" : "0"), [showPanel]);
-  // o menu "Transferir" é do host selecionado: trocou de host, fecha
+  // o menu "Arquivos" é do host selecionado: trocou de host, fecha
   useEffect(() => setXferMenu(false), [selected]);
   useEffect(() => {
     if (view === "session") setXferMenu(false);
   }, [view]);
 
   const grouped = layout === "groups";
-  /** hosts que passam no filtro, na ordem da lista que veio do cofre */
+  const activeSession = sessions[active] as Session | undefined;
+  /** aba da conexão do host (SSH, RDP ou, nos hosts só de arquivos, a aba de arquivos do tipo);
+   *  as do ssh-copy-id e as de arquivos abertas pelo card Arquivos não contam */
+  const sessionOf = (alias: string) => {
+    const proto = fileProto(hosts.find((h) => h.alias === alias)?.kind ?? "ssh");
+    return sessions.findIndex(
+      (s) =>
+        s.alias === alias &&
+        (proto ? s.kind === "files" && s.proto === proto : s.kind === "ssh" || s.kind === "rdp"),
+    );
+  };
+  /** true = conectado, false = RDP ainda conectando, undefined = sem conexão */
+  const connection = (alias: string) => {
+    const pos = sessionOf(alias);
+    return pos < 0 ? undefined : !sessions[pos].connecting;
+  };
+  /** segundos desde que a sessão do host abriu */
+  const sinceOf = (alias: string) => {
+    const pos = sessionOf(alias);
+    return pos < 0 ? undefined : Math.floor((Date.now() - sessions[pos].started) / 1000);
+  };
+
+  /** hosts que passam na busca e no filtro rápido, na ordem da lista que veio do cofre */
   const matching = useMemo(() => {
     const q = query.toLowerCase();
     return hosts.filter(
       (h) =>
-        !q ||
-        h.alias.toLowerCase().includes(q) ||
-        h.hostname.toLowerCase().includes(q) ||
-        h.user.toLowerCase().includes(q),
+        chipMatch(chip, h.kind) &&
+        (!q ||
+          h.alias.toLowerCase().includes(q) ||
+          h.hostname.toLowerCase().includes(q) ||
+          h.user.toLowerCase().includes(q)),
     );
-  }, [hosts, query]);
+  }, [hosts, query, chip]);
+  /** "Abertos agora": os que têm sessão; o resto vem depois (em pastas ou simples) */
+  const openAliases = sessions
+    .filter((s) => s.kind !== "copyid")
+    .map((s) => s.alias)
+    .join("\n");
+  const openHosts = useMemo(() => {
+    const set = new Set(openAliases.split("\n"));
+    return matching.filter((h) => set.has(h.alias) && sessionOf(h.alias) >= 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matching, openAliases]);
+  const rest = useMemo(() => matching.filter((h) => !openHosts.includes(h)), [matching, openHosts]);
   /** Grupos automáticos por tipo, na ordem de KINDS; só os que têm hosts depois do filtro.
    *  Na lista simples não há grupos. */
   const groups = useMemo(
@@ -256,22 +321,22 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       grouped
         ? KINDS.map((kind) => ({
             kind,
-            hosts: matching.filter((h) => h.kind === kind),
+            hosts: rest.filter((h) => h.kind === kind),
             // com busca, os grupos com resultado abrem sozinhos
             open: !!query || !collapsed.has(kind),
           })).filter((g) => g.hosts.length > 0)
         : [],
-    [grouped, matching, query, collapsed],
+    [grouped, rest, query, collapsed],
   );
   /** todos os hosts que passam no filtro, na ordem em que aparecem */
   const visible = useMemo(
-    () => (grouped ? groups.flatMap((g) => g.hosts) : matching),
-    [grouped, groups, matching],
+    () => [...openHosts, ...(grouped ? groups.flatMap((g) => g.hosts) : rest)],
+    [openHosts, grouped, groups, rest],
   );
   /** os que aparecem na lista (grupo aberto): é por eles que as setas andam */
   const navList = useMemo(
-    () => (grouped ? groups.flatMap((g) => (g.open ? g.hosts : [])) : matching),
-    [grouped, groups, matching],
+    () => [...openHosts, ...(grouped ? groups.flatMap((g) => (g.open ? g.hosts : [])) : rest)],
+    [openHosts, grouped, groups, rest],
   );
 
   useEffect(() => localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed])), [collapsed]);
@@ -289,26 +354,61 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const current = (visible.find((h) => h.alias === selected) ?? navList[0] ?? visible[0]) as
     | Host
     | undefined;
-  const activeSession = sessions[active] as Session | undefined;
-  /** aba da conexão do host (SSH, RDP ou, nos hosts só de arquivos, a aba de arquivos do tipo);
-   *  as do ssh-copy-id e as de arquivos abertas pelo menu Transferir não contam */
-  const sessionOf = (alias: string) => {
-    const proto = fileProto(hosts.find((h) => h.alias === alias)?.kind ?? "ssh");
-    return sessions.findIndex(
-      (s) =>
-        s.alias === alias &&
-        (proto ? s.kind === "files" && s.proto === proto : s.kind === "ssh" || s.kind === "rdp"),
-    );
-  };
-  /** true = conectado, false = RDP ainda conectando, undefined = sem conexão */
-  const connection = (alias: string) => {
-    const pos = sessionOf(alias);
-    return pos < 0 ? undefined : !sessions[pos].connecting;
-  };
   const hostByAlias = (alias: string) => hosts.find((h) => h.alias === alias);
   const inSession = view === "session" && !!activeSession;
   const openCount = sessions.filter((s) => s.kind !== "copyid").length;
-  const fileTabs = sessions.filter((s) => s.kind === "files");
+
+  // --- fila de transferências: rsync (tick) + cópias das abas de arquivos ---
+  const liveKeys = new Set(sessions.map((s) => s.key));
+  const queue: QueueItem[] = [
+    ...transfers.map(
+      (x): QueueItem => ({
+        key: `rsync:${x.alias}`,
+        upload: x.upload,
+        name: `${x.alias} · rsync`,
+        where: x.upload ? t("transfer.up") : t("transfer.down"),
+        percent: x.bytes ? x.percent : null,
+        size: x.bytes,
+        rate: x.bytes ? `${x.rate} · ${x.eta}` : t("ui.transfer_preparing"),
+        state: "run",
+        rsync: true,
+      }),
+    ),
+    ...Object.entries(tabJobs)
+      .filter(([k]) => liveKeys.has(Number(k)))
+      .flatMap(([k, tj]) =>
+        tj.jobs.map(
+          (j): QueueItem => ({
+            key: `f:${k}:${j.id}`,
+            upload: j.upload,
+            name: j.label,
+            where: j.upload ? `${tj.alias}:${tail(j.dest)}` : tail(j.dest),
+            arrow: true,
+            percent: j.total ? Math.min(100, Math.floor((j.done / j.total) * 100)) : j.finished ? 100 : null,
+            size: j.total ? `${fmtSize(j.done)} / ${fmtSize(j.total)}` : "",
+            rate: j.total ? `${fmtSize(j.rate)}/s` : t("ui.transfer_preparing"),
+            state: j.error ? "error" : j.cancelled ? "cancelled" : j.finished ? "done" : "run",
+            error: j.error ?? undefined,
+            jobId: j.id,
+          }),
+        ),
+      ),
+  ].filter((x) => !dismissed.has(x.key));
+  const activeTransfers = queue.filter((x) => x.state === "run").length;
+  // transferência nova: a fila abre sozinha (fecha no rail ou com t)
+  const prevActive = useRef(0);
+  useEffect(() => {
+    if (activeTransfers > prevActive.current) setQueueOpen(true);
+    prevActive.current = activeTransfers;
+  }, [activeTransfers]);
+
+  function cancelQueued(x: QueueItem) {
+    if (x.rsync) void transferCancel(x.key.slice("rsync:".length));
+    else if (x.jobId !== undefined) void filesCancel(x.jobId);
+  }
+  function dismissQueued(keys: string[]) {
+    setDismissed((d) => new Set([...d, ...keys]));
+  }
 
   useEffect(() => {
     if (sessions.length === 0) {
@@ -327,10 +427,18 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   }
 
   function goToSession(pos: number) {
+    if (!sessions[pos]) return;
     setActive(pos);
     setView("session");
     setSelected(sessions[pos].alias);
     setTermFocus(true);
+  }
+
+  /** Volta para os hosts (Ctrl+]): o host da sessão fica selecionado. */
+  function backToHosts() {
+    if (activeSession) setSelected(activeSession.alias);
+    setView("host");
+    setTermFocus(false);
   }
 
   function addTab(alias: string, kind: Session["kind"], proto?: FileProto) {
@@ -357,7 +465,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     const proto = fileProto(h.kind);
     if (proto) {
       // host só de arquivos: "Conectar" abre o navegador de arquivos
-      pickTransfer(h, proto);
+      pickFiles(h, proto);
       markUsed(h.alias).then(setHosts, () => {});
       return;
     }
@@ -406,14 +514,33 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     setModal({ kind: "transfer", alias: h.alias });
   }
 
-  /** rsync abre o popup; os demais protocolos abrem o navegador de arquivos. */
-  function pickTransfer(h: Host, c: "rsync" | FileProto) {
+  /** Abre (ou mostra) o navegador de arquivos do protocolo. */
+  function pickFiles(h: Host, c: FileProto) {
     setXferMenu(false);
-    if (c === "rsync") return openTransfer(h);
     const pos = sessions.findIndex((s) => s.alias === h.alias && s.kind === "files" && s.proto === c);
     if (pos >= 0) return goToSession(pos);
     setStatus(t("files.opening", { proto: c.toUpperCase(), alias: h.alias }));
     addTab(h.alias, "files", c);
+  }
+
+  /** Card "Arquivos" de um host SSH (SFTP/FTP): mostra o host e abre o menu. */
+  function openFilesMenu(h: Host) {
+    setSelected(h.alias);
+    setView("host");
+    setTermFocus(false);
+    setXferMenu(true);
+  }
+
+  /** As ações dos cards do detalhe e da paleta. */
+  function runCap(h: Host, id: CapId) {
+    if (id === "connect") connect(h);
+    else if (id === "files") openFilesMenu(h);
+    else if (id === "smb") pickFiles(h, "smb");
+    else if (id === "rsync") openTransfer(h);
+    else if (id === "copy") void copy(h);
+    else if (id === "copyid") copyId(h);
+    else if (id === "collect") collect(h.alias);
+    else if (id === "typepw") typePw(h.alias);
   }
 
   function closeSession(alias: string) {
@@ -492,18 +619,14 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   }
 
   function requestQuit() {
-    if (openCount || transfers.length) setModal({ kind: "quit" });
+    if (openCount || activeTransfers) setModal({ kind: "quit" });
     else void getCurrentWindow().close();
   }
 
-  /** Escolher um host: mostra a sessão dele se houver, senão os detalhes. */
+  /** Escolher um host na lista: mostra os detalhes dele (Enter vai para a sessão). */
   function select(alias: string) {
     setSelected(alias);
-    const pos = sessionOf(alias);
-    if (pos >= 0) {
-      setActive(pos);
-      setView("session");
-    } else setView("host");
+    setView("host");
   }
 
   /** Anda pelos hosts que aparecem (os grupos recolhidos ficam de fora). */
@@ -534,13 +657,25 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     }
   }
 
+  /** Ctrl+K vale em todo lugar, menos com o foco num terminal ou no RDP (lá vai para o servidor). */
+  const paletteBlocked = inSession && termFocus && activeSession!.kind !== "files";
+
   function onKey(e: KeyboardEvent) {
-    if (modal || xferMenu) return; // a janela modal (ou o menu) trata as próprias teclas
+    if (modal) return; // a janela modal trata as próprias teclas
     const ctrl = e.ctrlKey,
       alt = e.altKey,
       shift = e.shiftKey,
       k0 = e.key;
+    if (ctrl && !alt && !shift && e.code === "KeyK" && !paletteBlocked) {
+      e.preventDefault();
+      e.stopPropagation();
+      setXferMenu(false);
+      setModal({ kind: "palette" });
+      return;
+    }
+    if (xferMenu) return; // o menu Arquivos trata as próprias teclas
     let handled = true;
+    const back = ctrl && (e.code === "BracketRight" || k0 === "]");
 
     if (isTyping(e)) {
       return; // a busca trata as próprias teclas
@@ -549,21 +684,21 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     } else if (inSession && termFocus && activeSession!.ended) {
       // aba do ssh-copy-id que já terminou: Enter/Esc fecham
       if (k0 === "Enter" || k0 === "Escape") closeTab(activeSession!.key);
-      else if (ctrl && (e.code === "BracketRight" || k0 === "]")) setTermFocus(false);
+      else if (back) backToHosts();
       else handled = false;
     } else if (inSession && termFocus && activeSession!.kind === "files") {
       // o navegador de arquivos trata as próprias teclas; aqui só a volta e a troca de aba
-      if (ctrl && (e.code === "BracketRight" || k0 === "]")) setTermFocus(false);
+      if (back) backToHosts();
       else if (alt && e.key === "ArrowLeft") goToSession((active + sessions.length - 1) % sessions.length);
       else if (alt && e.key === "ArrowRight") goToSession((active + 1) % sessions.length);
       else handled = false;
     } else if (inSession && termFocus && activeSession!.kind === "rdp") {
-      // no RDP quase tudo vai para o Windows; só a volta ao painel e o Alt+P ficam aqui
-      if (ctrl && (e.code === "BracketRight" || k0 === "]")) setTermFocus(false);
+      // no RDP quase tudo vai para o Windows; só a volta aos hosts e o Alt+P ficam aqui
+      if (back) backToHosts();
       else if (alt && e.code === "KeyP") typePw(activeSession!.alias);
       else handled = false;
     } else if (inSession && termFocus) {
-      if (ctrl && (e.code === "BracketRight" || e.key === "]" || e.key === "5")) setTermFocus(false);
+      if (back || (ctrl && e.key === "5")) backToHosts();
       else if (alt && e.code === "KeyP") typePw(activeSession!.alias);
       else if (alt && e.key === "ArrowLeft") goToSession((active + sessions.length - 1) % sessions.length);
       else if (alt && e.key === "ArrowRight") goToSession((active + 1) % sessions.length);
@@ -576,16 +711,20 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       else if (k === "q") requestQuit();
       else if (k === "Escape") {
         if (query) setQuery("");
+        else if (inSession) backToHosts();
         else requestQuit();
       } else if (k === "ArrowDown" || k === "j") move(1);
       else if (k === "ArrowUp" || k === "k") move(-1);
       else if ((k === "Home" || k === "g") && navList.length) select(navList[0].alias);
       else if ((k === "End" || k === "G") && navList.length) select(navList[navList.length - 1].alias);
-      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query && grouped)
+      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query && grouped && !openHosts.includes(current))
         // ←/→ recolhem/abrem o grupo do host selecionado
         toggleGroup(current.kind, k === "ArrowRight");
-      else if (k === "/") search.current?.focus();
-      else if (k === "Tab" && sessions.length) goToSession(inSession ? active : 0);
+      else if (k === "/") {
+        setView("host");
+        setTimeout(() => search.current?.focus());
+      } else if (k === "Tab" && sessions.length) goToSession(active);
+      else if (k === "t") setQueueOpen((o) => !o);
       else if (k === "a") setModal({ kind: "form", editing: null });
       else if (k === "i") importHosts();
       else if (k === "L") setModal({ kind: "lang" });
@@ -601,10 +740,8 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       else if (k === "d" || k === "Delete") setModal({ kind: "delete", alias: current.alias });
       else if (k === "K") copyId(current);
       else if (k === "r") openTransfer(current);
-      else if (k === "f" && current.kind === "ssh") {
-        setView("host");
-        setXferMenu(true);
-      }
+      else if (k === "f" && current.kind === "ssh") openFilesMenu(current);
+      else if (k === "f" && current.kind === "rdp") pickFiles(current, "smb");
       else if (k === "U") collect(current.alias);
       else handled = false;
     }
@@ -638,329 +775,495 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     e.preventDefault();
   }
 
+  // barra de status: até 4 dicas do contexto atual
   const hints: [string, string][] =
     inSession && termFocus && activeSession!.kind === "files"
       ? [
-          ["Ctrl+]", t("h.panel")],
-          ["Ctrl+D", t("gui.disconnect").toLowerCase()],
-          ["Tab", t("files.h_side")],
           ["F5", t("files.h_copy")],
           ...(activeSession!.proto === "smb"
-            ? [["Ctrl+C / Ctrl+V", t("files.h_clipboard")] as [string, string]]
+            ? [["Ctrl C / V", t("files.h_clipboard")] as [string, string]]
             : []),
-          ["F7", t("files.mkdir").toLowerCase()],
-          ["F2", t("files.rename").toLowerCase()],
-          ["Del", t("gui.delete").toLowerCase()],
-          ["Ctrl+H", t("files.h_hidden")],
+          ["Tab", t("files.h_side")],
+          ["Ctrl ]", t("h.back")],
         ]
       : inSession && termFocus && activeSession!.kind === "rdp"
-      ? [
-          ["Ctrl+]", t("h.panel")],
-          ["Alt+P", t("h.type_pw")],
-        ]
-      : inSession && termFocus
-      ? [
-          ["Ctrl+]", t("h.panel")],
-          ["Alt+P", t("h.type_pw")],
-          ["Alt+←/→", t("h.switch_session")],
-          ["Alt+I", t("gui.panel").toLowerCase()],
-        ]
-      : [
-          ["Enter", t("h.connect")],
-          ["/", t("h.filter")],
-          ["c", t("h.copy_pw")],
-          ...(sessions.length ? ([["Tab", t("h.terminal")]] as [string, string][]) : []),
-          ["?", t("gui.shortcuts").toLowerCase()],
-        ];
+        ? [
+            ["Alt P", t("h.type_pw")],
+            ["Ctrl ]", t("h.back")],
+          ]
+        : inSession && termFocus
+          ? [
+              ["Alt P", t("h.type_pw")],
+              ["Alt ←/→", t("h.switch_session")],
+              ["Ctrl ]", t("h.back")],
+            ]
+          : [
+              ["Ctrl K", t("h.commands")],
+              ["Enter", t("h.connect")],
+              ["?", t("gui.shortcuts").toLowerCase()],
+            ];
 
   const panelHost = activeSession && hostByAlias(activeSession.alias);
   const modalHost = (alias: string) => hostByAlias(alias);
+  const ctxOf = (h: Host) => ({
+    connection: connection(h.alias),
+    since: sinceOf(h.alias),
+    collecting: collecting.includes(h.alias),
+    transfer: transfers.find((x) => x.alias === h.alias),
+  });
+
+  /** Itens da paleta Ctrl+K: hosts, ações do host atual e do app. */
+  function paletteItems(): PaletteItem[] {
+    const items: PaletteItem[] = hosts.map((h) => ({
+      id: `host:${h.alias}`,
+      group: "hosts",
+      icon: KIND_ICON[h.kind],
+      tone: `k-${h.kind}`,
+      title: h.alias,
+      sub: `${h.user ? `${h.user}@` : ""}${h.hostname}`,
+      search: `${h.alias} ${h.hostname} ${h.user} ${h.kind}`,
+      rank: (sessionOf(h.alias) >= 0 ? 1e12 : 0) + (h.lastUsed ?? 0),
+      run: (shiftKey) => {
+        setQuery("");
+        if (!chipMatch(chip, h.kind)) setChip("all");
+        if (shiftKey) select(h.alias);
+        else {
+          setSelected(h.alias);
+          connect(h);
+        }
+      },
+    }));
+    if (current) {
+      const h = current;
+      for (const c of capabilities(h, ctxOf(h)))
+        items.push({
+          id: `cap:${c.id}`,
+          group: "actions",
+          icon: c.icon,
+          title: c.title,
+          sub: c.desc,
+          key: c.key,
+          disabled: c.disabled,
+          search: `${c.title} ${c.desc}`,
+          run: () => runCap(h, c.id),
+        });
+      if (connection(h.alias) !== undefined)
+        items.push({
+          id: "host:disconnect",
+          group: "actions",
+          icon: ICON.power,
+          title: t("gui.disconnect"),
+          key: "x",
+          search: t("gui.disconnect"),
+          run: () => closeSession(h.alias),
+        });
+      items.push({
+        id: "host:edit",
+        group: "actions",
+        icon: ICON.edit,
+        title: t("gui.edit"),
+        key: "e",
+        search: t("gui.edit"),
+        run: () => setModal({ kind: "form", editing: h.alias }),
+      });
+    }
+    const app: [string, string, string, string, () => void][] = [
+      ["new", ICON.plus, t("gui.new_host"), "a", () => setModal({ kind: "form", editing: null })],
+      ["theme", ICON.palette, t("pal.theme"), "T", () => setModal({ kind: "appearance" })],
+      ["lang", ICON.language, t("gui.language"), "L", () => setModal({ kind: "lang" })],
+      ["import", ICON.import, t("gui.import"), "i", importHosts],
+      ["queue", ICON.transfer, t("gui.transfers"), "t", () => setQueueOpen((o) => !o)],
+      ["rekey", ICON.key, t("gui.change_master"), "P", () => setModal({ kind: "rekey" })],
+      ["help", ICON.question, t("gui.shortcuts"), "?", () => setModal({ kind: "help" })],
+      ["settings", ICON.gear, t("gui.settings"), ",", () => setModal({ kind: "settings" })],
+    ];
+    for (const [id, icon, title, key, run] of app)
+      items.push({ id: `app:${id}`, group: "app", icon, title, key, search: title, run: () => run() });
+    return items;
+  }
+
+  const hostRow = (h: Host) => (
+    <HostItem
+      key={h.alias}
+      h={h}
+      selected={h.alias === current?.alias}
+      connection={connection(h.alias)}
+      onClick={() => {
+        select(h.alias);
+        setTermFocus(false);
+      }}
+      onOpen={() => connect(h)}
+    />
+  );
+
+  const railItem = (
+    id: string,
+    icon: string,
+    label: string,
+    key: string,
+    on: boolean,
+    onClick: () => void,
+    badge?: number,
+    disabled?: boolean,
+  ) => (
+    <button
+      key={id}
+      className={`rail-it${on ? " on" : ""}`}
+      data-tip={`${label} · ${key}`}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {icon}
+      {!!badge && <span className="badge">{badge}</span>}
+    </button>
+  );
 
   return (
-    <div className={`app${resizing ? " resizing" : ""}`}>
-      <div className="body">
-        <aside className="sidebar" style={{ width: sideWidth }}>
-          <div className="brand">
-            <span className="nf logo">{ICON.ssh}</span>
-            <span className="name">sshdeck</span>
-            <span className="count">{t("gui.hosts_n", { n: hosts.length })}</span>
-          </div>
-          <label className="search">
-            <span className="nf">{ICON.search}</span>
-            <input
-              ref={search}
-              value={query}
-              placeholder={t("gui.search")}
-              spellCheck={false}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={onSearchKey}
-            />
-            {!query && <kbd>/</kbd>}
-          </label>
-          <div className={`host-list${grouped ? "" : " flat"}`}>
-            {!grouped &&
-              matching.map((h) => (
-                <HostItem
-                  key={h.alias}
-                  h={h}
-                  selected={h.alias === current?.alias}
-                  unfocused={termFocus}
-                  connection={connection(h.alias)}
-                  onClick={() => {
-                    select(h.alias);
-                    setTermFocus(false);
-                  }}
-                  onOpen={() => connect(h)}
-                />
-              ))}
-            {groups.map((g) => (
-              <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
-                <button
-                  className="group-head"
-                  title={g.open ? t("gui.group_collapse") : t("gui.group_expand")}
-                  disabled={!!query}
-                  onClick={() => toggleGroup(g.kind)}
-                >
-                  <span className="nf chev">{g.open ? ICON.chevronDown : ICON.chevronRight}</span>
-                  <span className="nf folder">{g.open ? ICON.folderOpen : ICON.folder}</span>
-                  <span className="group-name">{KIND_LABEL[g.kind]}</span>
-                  <span className="group-count">{g.hosts.length}</span>
-                </button>
-                {g.open &&
-                  g.hosts.map((h) => (
-                    <HostItem
-                      key={h.alias}
-                      h={h}
-                      selected={h.alias === current?.alias}
-                      unfocused={termFocus}
-                      connection={connection(h.alias)}
-                      onClick={() => {
-                        select(h.alias);
-                        setTermFocus(false);
-                      }}
-                      onOpen={() => connect(h)}
-                    />
-                  ))}
-              </div>
-            ))}
-            {visible.length === 0 && (
-              <div className="empty-list">
-                {hosts.length ? t("ui.no_match") : t("gui.select_host")}
-              </div>
-            )}
-          </div>
-          {transfers.length > 0 && (
-            <div className="transfers">
-              <h5>{t("gui.transfers")}</h5>
-              {transfers.map((x) => (
-                <TransferRow key={x.alias} x={x} onCancel={() => void transferCancel(x.alias)} />
-              ))}
-            </div>
-          )}
-          <div className="sidebar-foot">
-            <button
-              className="btn wide"
-              title={`${t("gui.new_host")} (a)`}
-              onClick={() => setModal({ kind: "form", editing: null })}
-            >
-              <span className="nf">{ICON.plus}</span> {t("gui.new_host")}
-            </button>
-            <button
-              className="icon-btn"
-              title={`${t("gui.settings")} (,)`}
-              onClick={() => setModal({ kind: "settings" })}
-            >
-              {ICON.gear}
-            </button>
-          </div>
-        </aside>
-        <div
-          className="splitter"
-          onPointerDown={startResize}
-          onDoubleClick={() => {
-            setSideWidth(SIDE_DEFAULT);
-            localStorage.removeItem("sidebar-width");
-          }}
-        />
+    <div className={`app${resizing ? " resizing" : ""}${queueOpen ? " queue-open" : ""}`}>
+      <nav className="rail">
+        <div className="rail-logo nf" aria-hidden>
+          {ICON.ssh}
+        </div>
+        {railItem("hosts", ICON.server, t("rail.hosts"), inSession ? "Ctrl ]" : "/", !inSession, () => {
+          setView("host");
+          setTermFocus(false);
+        })}
+        {railItem(
+          "sessions",
+          ICON.desktop,
+          t("rail.sessions"),
+          "Tab",
+          inSession,
+          () => goToSession(active),
+          openCount,
+          sessions.length === 0,
+        )}
+        {railItem("transfers", ICON.transfer, t("gui.transfers"), "t", queueOpen, () => setQueueOpen((o) => !o), activeTransfers)}
+        <div className="rail-sp" />
+        {railItem("appearance", ICON.palette, t("gui.appearance"), "T", modal?.kind === "appearance", () =>
+          setModal({ kind: "appearance" }),
+        )}
+        {railItem("settings", ICON.gear, t("gui.settings"), ",", modal?.kind === "settings", () =>
+          setModal({ kind: "settings" }),
+        )}
+      </nav>
 
-        <main className="main">
-          {sessions.length > 0 && (
-            <div className="tabs">
-              {sessions.map((s, i) => {
-                const h = hostByAlias(s.alias);
-                const isActive = inSession && i === active;
-                const copyid = s.kind === "copyid";
-                const files = s.kind === "files";
-                const proto = (s.proto ?? "").toUpperCase();
-                return (
-                  <div
-                    key={s.key}
-                    className={`tab k-${copyid ? "copyid" : files ? (s.proto ?? "sftp") : (h?.kind ?? "ssh")}${isActive ? " active" : ""}${isActive && termFocus ? " focused" : ""}${s.ended ? " ended" : ""}`}
-                    title={copyid ? `ssh-copy-id ${s.alias}` : files ? `${proto} ${s.alias}` : `ssh ${s.alias}`}
-                    onMouseDown={() => goToSession(i)}
-                  >
-                    <span className={`nf${copyid ? " copyid" : ""}${s.connecting ? " wait" : ""}`}>
-                      {copyid ? ICON.key : files ? ICON.folder : KIND_ICON[h?.kind ?? "ssh"]}
-                    </span>
-                    <span className="label">
-                      {copyid ? `ssh-copy-id ${s.alias}` : files ? `${s.alias} · ${proto}` : s.alias}
-                    </span>
-                    <button
-                      className="icon-btn close"
-                      title={`${t("gui.close")} (x)`}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={() => closeTab(s.key)}
-                    >
-                      {ICON.close}
-                    </button>
-                  </div>
-                );
-              })}
-              <div className="spacer" />
-              {inSession && (scrollback[activeSession!.key] ?? 0) > 0 && (
-                <span className="history-tag">
-                  {t("ui.history", { n: scrollback[activeSession!.key] })}
-                </span>
-              )}
-              {inSession && (
-                <div className="tools">
+      <div className="workspace">
+        <div className="body">
+          {!inSession && (
+            <>
+              <aside className="hostlist" style={{ width: sideWidth }}>
+                <div className="hl-head">
+                  <b>{t("rail.hosts")}</b>
+                  <span className="hl-count">{hosts.length}</span>
                   <button
-                    className={`icon-btn${showPanel ? " on" : ""}`}
-                    title={`${t("gui.panel")} (Alt+I)`}
-                    onClick={() => setShowPanel((p) => !p)}
+                    className="icon-btn hl-new"
+                    title={`${t("gui.new_host")} (a)`}
+                    onClick={() => setModal({ kind: "form", editing: null })}
                   >
-                    {ICON.panel}
+                    {ICON.plus}
                   </button>
                 </div>
-              )}
-            </div>
+                <label className="search">
+                  <span className="nf">{ICON.search}</span>
+                  <input
+                    ref={search}
+                    value={query}
+                    placeholder={t("gui.search_short")}
+                    spellCheck={false}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={onSearchKey}
+                  />
+                  {!query && <kbd>/</kbd>}
+                </label>
+                <div className="chips" role="tablist">
+                  {CHIPS.map((c) => (
+                    <button
+                      key={c}
+                      role="tab"
+                      aria-selected={chip === c}
+                      title={c === "files" ? t("chip.files_tip") : undefined}
+                      className={`chip${chip === c ? " on" : ""}${c === "all" ? "" : c === "files" ? " k-sftp" : ` k-${c}`}`}
+                      onClick={() => setChip(c)}
+                    >
+                      {c !== "all" && (
+                        <span className="nf">{c === "files" ? ICON.folder : KIND_ICON[c as HostKind]}</span>
+                      )}
+                      {c === "all" ? t("chip.all") : c === "files" ? t("chip.files") : KIND_LABEL[c as HostKind]}
+                    </button>
+                  ))}
+                </div>
+                <div className={`host-list${grouped ? "" : " flat"}`}>
+                  {openHosts.length > 0 && (
+                    <>
+                      <div className="hl-sub">{t("list.open_now")}</div>
+                      {openHosts.map(hostRow)}
+                    </>
+                  )}
+                  {!grouped && rest.length > 0 && (
+                    <>
+                      {openHosts.length > 0 && <div className="hl-sub">{t("list.others")}</div>}
+                      {rest.map(hostRow)}
+                    </>
+                  )}
+                  {groups.length > 0 && openHosts.length > 0 && <div className="hl-sub">{t("list.others")}</div>}
+                  {groups.map((g) => (
+                    <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
+                      <button
+                        className="group-head"
+                        title={g.open ? t("gui.group_collapse") : t("gui.group_expand")}
+                        disabled={!!query}
+                        onClick={() => toggleGroup(g.kind)}
+                      >
+                        <span className="nf chev">{g.open ? ICON.chevronDown : ICON.chevronRight}</span>
+                        <span className="nf folder">{g.open ? ICON.folderOpen : ICON.folder}</span>
+                        <span className="group-name">{KIND_LABEL[g.kind]}</span>
+                        <span className="group-count">{g.hosts.length}</span>
+                      </button>
+                      {g.open && g.hosts.map(hostRow)}
+                    </div>
+                  ))}
+                  {visible.length === 0 && (
+                    <div className="empty-list">
+                      {hosts.length ? t("ui.no_match") : t("gui.select_host")}
+                    </div>
+                  )}
+                </div>
+              </aside>
+              <div
+                className="splitter"
+                onPointerDown={startResize}
+                onDoubleClick={() => {
+                  setSideWidth(SIDE_DEFAULT);
+                  localStorage.removeItem("sidebar-width");
+                }}
+              />
+            </>
           )}
 
-          <div className="content">
-            {/* os terminais ficam montados mesmo escondidos, para as sessões não caírem */}
-            <div className="term-area" style={{ display: inSession ? "block" : "none" }}>
-              {sessions.map((s, i) =>
-                s.kind === "files" ? (
-                  <FilesTab
-                    key={s.key}
-                    alias={s.alias}
-                    proto={s.proto!}
-                    visible={inSession && i === active}
-                    focused={termFocus && !modal}
-                    onStatus={setStatus}
-                    onReady={() => {
-                      setSessions((ss) => ss.map((x) => (x.key === s.key ? { ...x, connecting: false } : x)));
-                      setStatus(t("files.connected", { proto: s.proto!.toUpperCase(), alias: s.alias }));
-                    }}
-                    onFail={(err) => {
-                      setSessions((ss) => ss.filter((x) => x.key !== s.key));
-                      setStatus(t("files.open_failed", { proto: s.proto!.toUpperCase(), alias: s.alias, err }), true);
-                    }}
-                    onDisconnect={() => {
-                      // fecha a aba e volta para a tela do host
-                      setSessions((ss) => ss.filter((x) => x.key !== s.key));
-                      select(s.alias);
-                      setView("host");
-                      setTermFocus(false);
-                      setStatus(t("files.disconnected", { proto: s.proto!.toUpperCase(), alias: s.alias }));
-                    }}
-                    onClick={() => setTermFocus(true)}
-                  />
-                ) : s.kind === "rdp" ? (
-                  <RdpTab
-                    key={s.key}
-                    ref={(h) => {
-                      terms.current[s.key] = h;
-                    }}
-                    alias={s.alias}
-                    resolution={hostByAlias(s.alias)?.resolution ?? ""}
-                    visible={inSession && i === active}
-                    focused={termFocus && !modal}
-                    onEvent={(ev) => onRdpEvent(s.key, s.alias, ev)}
-                    onClick={() => setTermFocus(true)}
+          <main className="main">
+            {inSession ? (
+              <div className="tabs">
+                {sessions.map((s, i) => {
+                  const h = hostByAlias(s.alias);
+                  const isActive = i === active;
+                  const copyid = s.kind === "copyid";
+                  const files = s.kind === "files";
+                  const proto = (s.proto ?? "").toUpperCase();
+                  return (
+                    <div
+                      key={s.key}
+                      className={`tab k-${copyid ? "copyid" : files ? (s.proto ?? "sftp") : (h?.kind ?? "ssh")}${isActive ? " active" : ""}${isActive && termFocus ? " focused" : ""}${s.ended ? " ended" : ""}`}
+                      title={copyid ? `ssh-copy-id ${s.alias}` : files ? `${proto} ${s.alias}` : `${(h?.kind ?? "ssh").toUpperCase()} ${s.alias}`}
+                      onMouseDown={() => goToSession(i)}
+                    >
+                      <span className={`nf ti${s.connecting ? " wait" : ""}`}>
+                        {copyid ? ICON.key : files ? (s.proto === "smb" ? ICON.folderOpen : KIND_ICON[s.proto ?? "sftp"]) : KIND_ICON[h?.kind ?? "ssh"]}
+                      </span>
+                      <span className="label">{s.alias}</span>
+                      {(files || copyid) && <span className="tsub">{copyid ? "ssh-copy-id" : proto}</span>}
+                      <button
+                        className="icon-btn close"
+                        title={`${t("gui.close")} (x)`}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={() => closeTab(s.key)}
+                      >
+                        {ICON.close}
+                      </button>
+                    </div>
+                  );
+                })}
+                <button className="tab-plus" title={`${t("tabs.new")} (Ctrl+K)`} onClick={() => setModal({ kind: "palette" })}>
+                  {ICON.plus}
+                </button>
+                <div className="spacer" />
+                {(scrollback[activeSession!.key] ?? 0) > 0 && (
+                  <span className="history-tag">{t("ui.history", { n: scrollback[activeSession!.key] })}</span>
+                )}
+                <div className="tools">
+                  {(activeSession!.kind === "ssh" || activeSession!.kind === "rdp") && (
+                    <button
+                      className={`icon-btn${showPanel ? " on" : ""}`}
+                      title={`${t("gui.panel")} (Alt+I)`}
+                      onClick={() => setShowPanel((p) => !p)}
+                    >
+                      {ICON.panel}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="topbar">
+                <div className="crumbs-top">
+                  <button className="crumb-btn" onClick={() => search.current?.focus()}>
+                    {t("rail.hosts")}
+                  </button>
+                  {current && (
+                    <>
+                      <span className="nf sep">{ICON.chevronRight}</span>
+                      <span>{KIND_LABEL[current.kind]}</span>
+                      <span className="nf sep">{ICON.chevronRight}</span>
+                      <b>{current.alias}</b>
+                    </>
+                  )}
+                </div>
+                <button className="cmdbox" onClick={() => setModal({ kind: "palette" })}>
+                  <span className="nf">{ICON.search}</span>
+                  <span className="cmd-ph">{t("top.cmd")}</span>
+                  <kbd>Ctrl K</kbd>
+                </button>
+              </div>
+            )}
+
+            <div className="content">
+              {/* os terminais ficam montados mesmo escondidos, para as sessões não caírem */}
+              <div className="term-area" style={{ display: inSession ? "block" : "none" }}>
+                {sessions.map((s, i) =>
+                  s.kind === "files" ? (
+                    <FilesTab
+                      key={s.key}
+                      alias={s.alias}
+                      proto={s.proto!}
+                      visible={inSession && i === active}
+                      focused={termFocus && !modal}
+                      onStatus={setStatus}
+                      onJobs={(jobs) => setTabJobs((m) => ({ ...m, [s.key]: { alias: s.alias, jobs } }))}
+                      onReady={() => {
+                        setSessions((ss) => ss.map((x) => (x.key === s.key ? { ...x, connecting: false } : x)));
+                        setStatus(t("files.connected", { proto: s.proto!.toUpperCase(), alias: s.alias }));
+                      }}
+                      onFail={(err) => {
+                        setSessions((ss) => ss.filter((x) => x.key !== s.key));
+                        setStatus(t("files.open_failed", { proto: s.proto!.toUpperCase(), alias: s.alias, err }), true);
+                      }}
+                      onDisconnect={() => {
+                        // fecha a aba e volta para a tela do host
+                        setSessions((ss) => ss.filter((x) => x.key !== s.key));
+                        select(s.alias);
+                        setTermFocus(false);
+                        setStatus(t("files.disconnected", { proto: s.proto!.toUpperCase(), alias: s.alias }));
+                      }}
+                      onClick={() => setTermFocus(true)}
+                    />
+                  ) : s.kind === "rdp" ? (
+                    <RdpTab
+                      key={s.key}
+                      ref={(h) => {
+                        terms.current[s.key] = h;
+                      }}
+                      alias={s.alias}
+                      resolution={hostByAlias(s.alias)?.resolution ?? ""}
+                      visible={inSession && i === active}
+                      focused={termFocus && !modal}
+                      onEvent={(ev) => onRdpEvent(s.key, s.alias, ev)}
+                      onClick={() => setTermFocus(true)}
+                    />
+                  ) : (
+                    <Terminal
+                      key={s.key}
+                      ref={(h) => {
+                        terms.current[s.key] = h;
+                      }}
+                      alias={s.alias}
+                      kind={s.kind}
+                      visible={inSession && i === active}
+                      focused={termFocus && !modal}
+                      onExit={() => sessionEnded(s.key)}
+                      onScrollback={(n) => setScrollback((m) => ({ ...m, [s.key]: n }))}
+                      onClick={() => setTermFocus(true)}
+                    />
+                  ),
+                )}
+                {inSession && activeSession.connecting && activeSession.kind === "rdp" && (
+                  <div className="rdp-wait">
+                    <Connecting
+                      icon={ICON.rdp}
+                      title={t("info.connecting_to", { alias: activeSession.alias })}
+                      sub={panelHost ? `${panelHost.user ? `${panelHost.user}@` : ""}${panelHost.hostname}:${panelHost.port}` : undefined}
+                    />
+                  </div>
+                )}
+              </div>
+              {inSession && showPanel && panelHost && (activeSession.kind === "ssh" || activeSession.kind === "rdp") && (
+                <SessionPanel
+                  h={panelHost}
+                  session={activeSession}
+                  onTypePw={() => typePw(panelHost.alias)}
+                  onCopy={() => copy(panelHost)}
+                  onSmb={() => pickFiles(panelHost, "smb")}
+                  onDisconnect={() => closeSession(panelHost.alias)}
+                />
+              )}
+              {!inSession &&
+                (current ? (
+                  <HostDetail
+                    h={current}
+                    ctx={ctxOf(current)}
+                    xferMenu={xferMenu}
+                    onXferMenu={setXferMenu}
+                    onPickFiles={(c) => pickFiles(current, c)}
+                    onCap={(id) => runCap(current, id)}
+                    onEdit={() => setModal({ kind: "form", editing: current.alias })}
+                    onDelete={() => setModal({ kind: "delete", alias: current.alias })}
+                    onDisconnect={() => closeSession(current.alias)}
                   />
                 ) : (
-                  <Terminal
-                    key={s.key}
-                    ref={(h) => {
-                      terms.current[s.key] = h;
-                    }}
-                    alias={s.alias}
-                    kind={s.kind}
-                    visible={inSession && i === active}
-                    focused={termFocus && !modal}
-                    onExit={() => sessionEnded(s.key)}
-                    onScrollback={(n) => setScrollback((m) => ({ ...m, [s.key]: n }))}
-                    onClick={() => setTermFocus(true)}
-                  />
-                ),
-              )}
-              {inSession && activeSession.connecting && activeSession.kind === "rdp" && (
-                <div className="rdp-wait">
-                  <Connecting
-                    icon={ICON.rdp}
-                    title={t("info.connecting_to", { alias: activeSession.alias })}
-                    sub={panelHost ? `${panelHost.user ? `${panelHost.user}@` : ""}${panelHost.hostname}:${panelHost.port}` : undefined}
-                  />
-                </div>
-              )}
-            </div>
-            {inSession && showPanel && panelHost && (activeSession.kind === "ssh" || activeSession.kind === "rdp") && (
-              <SessionPanel
-                h={panelHost}
-                session={activeSession}
-                onTypePw={() => typePw(panelHost.alias)}
-                onCopy={() => copy(panelHost)}
-                onSmb={() => pickTransfer(panelHost, "smb")}
-                onDisconnect={() => closeSession(panelHost.alias)}
-              />
-            )}
-            {!inSession &&
-              (current ? (
-                <HostDetail
-                  h={current}
-                  connection={connection(current.alias)}
-                  collecting={collecting.includes(current.alias)}
-                  transfer={transfers.find((x) => x.alias === current.alias)}
-                  onConnect={() => connect(current)}
-                  onDisconnect={() => closeSession(current.alias)}
-                  onCopy={() => copy(current)}
-                  onCopyId={() => copyId(current)}
-                  xferMenu={xferMenu}
-                  onXferMenu={setXferMenu}
-                  onPickTransfer={(c) => pickTransfer(current, c)}
-                  onCollect={() => collect(current.alias)}
-                  onEdit={() => setModal({ kind: "form", editing: current.alias })}
-                  onDelete={() => setModal({ kind: "delete", alias: current.alias })}
-                />
-              ) : (
-                <div className="placeholder">
-                  <div className="empty-state">
-                    <p>{hosts.length ? t("gui.select_host") : t("ui.empty").split("\n")[0]}</p>
-                    {!hosts.length && (
-                      <div className="actions">
-                        <button
-                          className="btn primary"
-                          onClick={() => setModal({ kind: "form", editing: null })}
-                        >
-                          <span className="nf">{ICON.plus}</span> {t("gui.new_host")}
-                        </button>
-                        <button className="btn" onClick={importHosts}>
-                          <span className="nf">{ICON.import}</span> {t("gui.import")}
-                        </button>
-                      </div>
-                    )}
+                  <div className="placeholder">
+                    <div className="empty-state">
+                      <p>{hosts.length ? t("gui.select_host") : t("ui.empty").split("\n")[0]}</p>
+                      {!hosts.length && (
+                        <div className="actions">
+                          <button
+                            className="btn primary"
+                            onClick={() => setModal({ kind: "form", editing: null })}
+                          >
+                            <span className="nf">{ICON.plus}</span> {t("gui.new_host")}
+                          </button>
+                          <button className="btn" onClick={importHosts}>
+                            <span className="nf">{ICON.import}</span> {t("gui.import")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-          </div>
-        </main>
+                ))}
+            </div>
+          </main>
+        </div>
+
+        {queueOpen && (
+          <TransferQueue
+            items={queue}
+            onCancel={cancelQueued}
+            onDismiss={(x) => dismissQueued([x.key])}
+            onClear={() => dismissQueued(queue.filter((x) => x.state !== "run").map((x) => x.key))}
+            onClose={() => setQueueOpen(false)}
+          />
+        )}
+
+        <footer className="statusbar">
+          <span className="left">
+            <span className={`status-dot${openCount > 0 ? " on" : ""}`} />
+            {t("gui.hosts_n", { n: hosts.length })}
+            {openCount > 0 && ` · ${t("sb.sessions", { n: openCount })}`}
+            {activeTransfers > 0 && ` · ${t("sb.transfers", { n: activeTransfers })}`}
+          </span>
+          <span className="right">
+            <UpdatePill s={update} onRestart={restartToUpdate} />
+            {hints.map(([k, d]) => (
+              <span className="hint" key={k}>
+                <kbd>{k}</kbd> {d}
+              </span>
+            ))}
+          </span>
+        </footer>
       </div>
 
       <div className="toasts" aria-live="polite">
         {toasts.map((x) => (
           <div key={x.id} className={`toast${x.error ? " error" : ""}`} role={x.error ? "alert" : "status"}>
-            <span className="nf">{x.error ? ICON.close : ICON.info}</span>
+            <span className="nf">{x.error ? ICON.warnCircle : ICON.info}</span>
             <span className="toast-msg">{x.msg}</span>
             <button className="icon-btn" title={t("gui.close")} onClick={() => dismiss(x.id)}>
               <span className="nf">{ICON.close}</span>
@@ -969,28 +1272,19 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         ))}
       </div>
 
-      <footer className="statusbar">
-        <span className="left">
-          <span className={`status-dot${openCount > 0 ? " on" : ""}`} />
-          {t("gui.hosts_n", { n: hosts.length })}
-          {openCount > 0 && ` · ${t("gui.sessions_n", { n: openCount })}`}
-        </span>
-        <span className="right">
-          <UpdatePill s={update} onRestart={restartToUpdate} />
-          {hints.map(([k, d]) => (
-            <span className="hint" key={k}>
-              <kbd>{k}</kbd> {d}
-            </span>
-          ))}
-        </span>
-      </footer>
-
+      {modal?.kind === "palette" && (
+        <CommandPalette
+          items={paletteItems()}
+          actionsTitle={current ? t("pal.actions", { alias: current.alias }) : t("pal.hosts")}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.kind === "quit" && (
         <Confirm
           title={t("ui.quit_title")}
           text={[
             openCount ? t("ui.quit_q", { n: openCount }) : "",
-            transfers.length ? t("ui.quit_transfers_q", { n: transfers.length }) : "",
+            activeTransfers ? t("ui.quit_transfers_q", { n: activeTransfers }) : "",
           ]
             .filter(Boolean)
             .join("\n")}
@@ -1136,46 +1430,16 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   );
 }
 
-function TransferRow({ x, onCancel }: { x: TransferView; onCancel: () => void }) {
-  return (
-    <div className="xfer">
-      <span className="name">
-        <span className="nf">{x.upload ? ICON.upload : ICON.download}</span> {x.alias}
-      </span>
-      <button className="icon-btn" title={t("gui.cancel")} onClick={onCancel}>
-        {ICON.close}
-      </button>
-      <span className="nums">
-        {x.bytes ? `${x.percent}% · ${x.bytes} · ${x.rate} · ${x.eta}` : t("ui.transfer_preparing")}
-      </span>
-      <div className="bar">
-        <div style={{ width: `${x.percent}%` }} />
-      </div>
-    </div>
-  );
-}
-
-/** `connection`: true = conectado (verde), false = conectando (amarelo), undefined = nada. */
-function KindBadge({ h, connection, big }: { h: Host; connection?: boolean; big?: boolean }) {
-  return (
-    <span className={`badge-icon k-${h.kind}${big ? " big" : ""}`}>
-      {KIND_ICON[h.kind]}
-      {connection !== undefined && <span className={`dot${connection ? "" : " wait"}`} />}
-    </span>
-  );
-}
-
+/** Linha da lista de hosts: avatar do tipo (com o ponto da conexão), alias, endereço e quando foi usado. */
 function HostItem({
   h,
   selected,
-  unfocused,
   connection,
   onClick,
   onOpen,
 }: {
   h: Host;
   selected: boolean;
-  unfocused: boolean;
   connection?: boolean;
   onClick: () => void;
   onOpen: () => void;
@@ -1187,284 +1451,31 @@ function HostItem({
   return (
     <div
       ref={ref}
-      className={`host-item k-${h.kind}${selected ? " sel" : ""}${selected && unfocused ? " unfocused" : ""}`}
+      className={`host-item k-${h.kind}${selected ? " sel" : ""}`}
       onMouseDown={onClick}
       onDoubleClick={onOpen}
     >
       <KindBadge h={h} connection={connection} />
       <span className="alias">{h.alias}</span>
-      {h.hasPassword && <span className="lock">{KEY_ICON}</span>}
-      <span className="addr">
-        {h.user ? `${h.user}@` : ""}
-        {h.hostname}
-      </span>
+      <span className="addr">{h.hostname}</span>
+      <span className="when">{connection !== undefined ? t("info.ago_now") : h.lastUsed ? agoShort(h.lastUsed) : ""}</span>
     </div>
   );
-}
-
-type Row = [string, React.ReactNode, boolean?];
-
-function KV({ rows }: { rows: Row[] }) {
-  return (
-    <div className="kv">
-      {rows.map(([k, v, plain]) => (
-        <div key={k} style={{ display: "contents" }}>
-          <span className="k">{k}</span>
-          <span className={`v${plain ? " plain" : ""}`}>{v}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const faint = (text: string) => <span className="faint">{text}</span>;
-
-function accessRows(h: Host): Row[] {
-  const rows: Row[] = [
-    [t("info.user"), h.user || faint("-")],
-    [t("info.host"), h.hostname],
-    [t("info.port"), String(h.port)],
-  ];
-  if (h.kind === "ssh" || h.kind === "sftp")
-    rows.push([t("info.key"), h.identityFile || faint(t("info.key_default"))]);
-  if ((h.kind === "rdp" || h.kind === "smb") && h.domain) rows.push([t("field.domain"), h.domain]);
-  if (h.kind === "rdp") {
-    rows.push([t("info.resolution"), h.resolution || faint(t("gui.res_default"))]);
-    if (h.gateway) rows.push([t("field.gateway"), h.gateway]);
-  }
-  rows.push([
-    t("info.password"),
-    h.hasPassword ? (
-      <span>
-        <span className="nf green">{KEY_ICON}</span>&nbsp; {t("gui.password_saved")}
-      </span>
-    ) : (
-      faint(t("gui.no_password"))
-    ),
-    true,
-  ]);
-  return rows;
 }
 
 function serverRows(h: Host): Row[] | null {
   const i = h.sysinfo;
   if (!i) return null;
   return [
-    [t("info.system"), i.os || faint("-"), true],
-    [t("info.hostname"), i.hostname || faint("-")],
+    [t("info.system"), i.os || "-", true],
+    [t("info.hostname"), i.hostname || "-"],
     [t("info.kernel"), kernelText(i)],
-    [t("info.hardware"), hardwareText(i) || faint("-")],
+    [t("info.hardware"), hardwareText(i) || "-"],
     [t("info.collected"), localDatetime(i.collected)],
   ];
 }
 
-function HostDetail({
-  h,
-  connection,
-  collecting,
-  transfer,
-  onConnect,
-  onDisconnect,
-  onCopy,
-  onCopyId,
-  xferMenu,
-  onXferMenu,
-  onPickTransfer,
-  onCollect,
-  onEdit,
-  onDelete,
-}: {
-  h: Host;
-  connection?: boolean;
-  collecting: boolean;
-  transfer?: TransferView;
-  onConnect: () => void;
-  onDisconnect: () => void;
-  onCopy: () => void;
-  onCopyId: () => void;
-  xferMenu: boolean;
-  onXferMenu: (open: boolean) => void;
-  onPickTransfer: (c: "rsync" | FileProto) => void;
-  onCollect: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const connected = connection !== undefined;
-  const ssh = h.kind === "ssh";
-  const proto = fileProto(h.kind);
-  const server = serverRows(h);
-  return (
-    <div className="detail">
-      <div className="detail-inner">
-        <div className="detail-head">
-          <KindBadge h={h} connection={connection} big />
-          <div>
-            <h1>
-              {h.alias}
-              <span className={`kind-tag k-${h.kind}`}>{KIND_LABEL[h.kind]}</span>
-              {connection === true && <span className="conn-tag">● {t("info.connected")}</span>}
-              {connection === false && (
-                <span className="conn-tag wait">● {t("info.connecting")}</span>
-              )}
-            </h1>
-            <div className="sub">
-              {h.user ? `${h.user}@` : ""}
-              {h.hostname}:{h.port}
-            </div>
-          </div>
-        </div>
-
-        <div className="actions">
-          <button className="btn primary" title={`${t("gui.connect")} (Enter)`} onClick={onConnect}>
-            <span className="nf">{proto ? ICON.folderOpen : ICON.plug}</span>
-            {connected ? t("gui.open_session") : t("gui.connect")}
-          </button>
-          {connected && (
-            <button className="btn danger" title={`${t("gui.disconnect")} (x)`} onClick={onDisconnect}>
-              <span className="nf">{ICON.power}</span> {t("gui.disconnect")}
-            </button>
-          )}
-          <button
-            className="btn"
-            title={`${t("gui.copy_pw")} (c)`}
-            disabled={!h.hasPassword}
-            onClick={onCopy}
-          >
-            <span className="nf">{ICON.copy}</span> {t("gui.copy_pw")}
-          </button>
-          {ssh ? (
-            <>
-              <button className="btn" title="ssh-copy-id (K)" onClick={onCopyId}>
-                <span className="nf">{ICON.key}</span> ssh-copy-id
-              </button>
-              <TransferMenu
-                alias={h.alias}
-                open={xferMenu}
-                rsyncBusy={!!transfer}
-                onOpen={() => onXferMenu(true)}
-                onClose={() => onXferMenu(false)}
-                onPick={onPickTransfer}
-              />
-              <button
-                className="btn"
-                title={`${t("gui.collect")} (Shift+U)`}
-                disabled={collecting}
-                onClick={onCollect}
-              >
-                <span className={`nf${collecting ? " spin" : ""}`}>
-                  {collecting ? ICON.spinner : ICON.refresh}
-                </span>{" "}
-                {collecting ? t("gui.collecting") : t("gui.collect")}
-              </button>
-            </>
-          ) : (
-            h.kind === "rdp" && <SmbButton onClick={() => onPickTransfer("smb")} />
-          )}
-          <span className="sep" />
-          <button className="btn ghost" title={`${t("gui.edit")} (e)`} onClick={onEdit}>
-            <span className="nf">{ICON.edit}</span> {t("gui.edit")}
-          </button>
-          <button className="btn wine" title={`${t("gui.delete")} (d)`} onClick={onDelete}>
-            <span className="nf">{ICON.trash}</span> {t("gui.delete")}
-          </button>
-        </div>
-        {transfer && (
-          <div className="detail-progress xfer">
-            <span className="name">
-              rsync {transfer.upload ? t("transfer.up") : t("transfer.down")}
-            </span>
-            <span className="nums">
-              {transfer.bytes
-                ? `${transfer.percent}% · ${transfer.bytes} · ${transfer.rate} · ${transfer.eta}`
-                : t("ui.transfer_preparing")}
-            </span>
-            <div className="bar">
-              <div style={{ width: `${transfer.percent}%` }} />
-            </div>
-          </div>
-        )}
-
-        <div className="sections">
-          <section className="section">
-            <h2>
-              <span className="nf h2-icon c-accent">{ICON.key}</span>
-              {t("gui.access")}
-            </h2>
-            <KV rows={accessRows(h)} />
-          </section>
-          {ssh && (
-            <section className="section">
-              <h2>
-              <span className="nf h2-icon c-blue">{ICON.server}</span>
-              {t("gui.server")}
-            </h2>
-              {server ? (
-                <KV rows={server} />
-              ) : (
-                <div className="empty-section">
-                  {collecting ? t("gui.collecting") : t("gui.not_collected")}
-                  {!collecting && (
-                    <button className="btn" title="Shift+U" onClick={onCollect}>
-                      <span className="nf">{ICON.refresh}</span> {t("gui.collect")}
-                    </button>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-          <section className="section">
-            <h2>
-              <span className="nf h2-icon c-yellow">{ICON.clock}</span>
-              {t("gui.activity")}
-            </h2>
-            <KV
-              rows={[
-                [t("info.last"), h.lastUsed ? ago(h.lastUsed) : faint(t("info.never")), true],
-                [t("info.created"), h.created ? localDatetime(h.created) : faint("-")],
-                [t("info.updated"), h.updated ? localDatetime(h.updated) : faint(t("info.never"))],
-              ]}
-            />
-          </section>
-          <section className="section">
-            <h2>
-              <span className="nf h2-icon c-purple">{ICON.note}</span>
-              {t("field.notes")}
-            </h2>
-            {h.notes ? <div className="notes">{h.notes}</div> : <div className="faint">{t("gui.no_notes")}</div>}
-          </section>
-          {(ssh || h.kind === "sftp") && (
-            <section className="section wide">
-              <h2>
-                <span className="nf h2-icon c-green">{ICON.code}</span>
-                {t("gui.ssh_config")}
-                <span className="h2-note mono">~/.ssh/sshdeck.conf</span>
-              </h2>
-              <pre className="code">{sshConfigBlock(h)}</pre>
-            </section>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** O bloco que o sshdeck gera para o host no ~/.ssh/sshdeck.conf. */
-function sshConfigBlock(h: Host) {
-  const lines = [`Host ${h.alias}`, `    HostName ${h.hostname}`];
-  if (h.user) lines.push(`    User ${h.user}`);
-  lines.push(`    Port ${h.port}`);
-  if (h.identityFile) lines.push(`    IdentityFile ${h.identityFile}`);
-  return lines.join("\n");
-}
-
-function SmbButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button className="btn" onClick={onClick}>
-      <span className="nf">{ICON.folder}</span> {t("files.smb")}
-    </button>
-  );
-}
-
+/** Painel suspenso sobre o terminal/RDP (Alt+I). */
 function SessionPanel({
   h,
   session,
@@ -1502,34 +1513,38 @@ function SessionPanel({
         <button className="btn" disabled={!h.hasPassword} onClick={onCopy}>
           <span className="nf">{ICON.copy}</span> {t("gui.copy_pw")}
         </button>
-        {h.kind === "rdp" && <SmbButton onClick={onSmb} />}
+        {h.kind === "rdp" && (
+          <button className="btn" onClick={onSmb}>
+            <span className="nf">{ICON.folderOpen}</span> {t("files.smb")}
+          </button>
+        )}
         <button className="btn danger" onClick={onDisconnect}>
           <span className="nf">{ICON.power}</span> {t("gui.disconnect")}
         </button>
       </div>
 
-      <section className="section">
-        <h2>
-              <span className="nf h2-icon c-accent">{ICON.key}</span>
-              {t("gui.access")}
-            </h2>
+      <section className="card">
+        <div className="card-label">
+          <span className="nf">{ICON.key}</span>
+          {t("gui.access")}
+        </div>
         <KV rows={accessRows(h)} />
       </section>
       {server && (
-        <section className="section">
-          <h2>
-              <span className="nf h2-icon c-blue">{ICON.server}</span>
-              {t("gui.server")}
-            </h2>
+        <section className="card">
+          <div className="card-label">
+            <span className="nf">{ICON.server}</span>
+            {t("gui.server")}
+          </div>
           <KV rows={server} />
         </section>
       )}
       {h.notes && (
-        <section className="section">
-          <h2>
-              <span className="nf h2-icon c-purple">{ICON.note}</span>
-              {t("field.notes")}
-            </h2>
+        <section className="card">
+          <div className="card-label">
+            <span className="nf">{ICON.note}</span>
+            {t("field.notes")}
+          </div>
           <div className="notes">{h.notes}</div>
         </section>
       )}

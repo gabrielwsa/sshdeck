@@ -61,6 +61,8 @@ export const ICON = {
   left: "\uf060",
   right: "\uf061",
   chevronDown: "\uf078",
+  sortUp: "\uf0d8",
+  sortDown: "\uf0d7",
   server: "\uf233",
   laptop: "\uf109",
   globe: "\uf0ac",
@@ -69,7 +71,51 @@ export const ICON = {
   note: "\uf249",
   code: "\uf121",
   list: "\uf03a",
+  desktop: "\uf108",
+  checkCircle: "\uf058",
+  warnCircle: "\uf06a",
+  history: "\uf1da",
+  calendar: "\uf073",
+  signIn: "\uf090",
+  bolt: "\uf0e7",
+  filter: "\uf0b0",
 };
+
+/** "agora", "5 min", "3 h", "2 d", "1 sem": a coluna da direita da lista de hosts. */
+export function agoShort(then: number) {
+  const secs = Math.max(0, Math.floor(Date.now() / 1000) - then);
+  if (secs < 60) return t("info.ago_now");
+  if (secs < 3600) return t("ago.min", { n: Math.floor(secs / 60) });
+  if (secs < 86400) return t("ago.h", { n: Math.floor(secs / 3600) });
+  if (secs < 7 * 86400) return t("ago.d", { n: Math.floor(secs / 86400) });
+  return t("ago.w", { n: Math.floor(secs / (7 * 86400)) });
+}
+
+/** "15/12 15:35" (data curta no fuso do sistema). */
+export function shortDatetime(secs: number) {
+  const d = new Date(secs * 1000);
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Busca aproximada: as letras da busca aparecem na ordem (pontua começo de palavra e sequência). */
+export function fuzzy(query: string, text: string): number | null {
+  const q = query.toLowerCase().replace(/\s+/g, "");
+  if (!q) return 0;
+  const s = text.toLowerCase();
+  const direct = s.indexOf(q);
+  if (direct >= 0) return 1000 - direct * 2 - (s.length - q.length) * 0.1;
+  let score = 0;
+  let last = -1;
+  for (const ch of q) {
+    const i = s.indexOf(ch, last + 1);
+    if (i < 0) return null;
+    score += i === last + 1 ? 8 : 1;
+    if (i === 0 || /[\s._\-@/:]/.test(s[i - 1])) score += 6;
+    last = i;
+  }
+  // letras soltas espalhadas pelo texto não contam como achado
+  return score >= q.length * 4 ? score : null;
+}
 
 /** Coluna "Extra": chave do SSH/SFTP ou domínio/túnel do RDP/SMB. */
 export function extra(h: Host) {

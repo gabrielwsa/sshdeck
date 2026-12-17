@@ -17,7 +17,7 @@ import {
   type UpdateStatus,
 } from "./api";
 import { t } from "./i18n";
-import { ICON, KIND_ICON, KIND_LABEL, KINDS } from "./ui";
+import { ICON, KIND_ICON, KIND_LABEL, KINDS, fuzzy } from "./ui";
 import { THEMES, type HostLayout, type ThemeId } from "./theme";
 import { Select } from "./Select";
 
@@ -686,6 +686,7 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
       .finally(() => setChecking(false));
   }
   const list: [string, string][] = [
+    ["Ctrl+K", t("help.ctrlk")],
     ["Enter", t("gui.help_enter")],
     ["x", t("gui.help_x")],
     ["K", t("help.k")],
@@ -702,13 +703,14 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
     ["L", t("help.lang")],
     ["T", t("help.appearance")],
     [",", t("gui.settings")],
+    ["t", t("help.t")],
     ["Tab", t("help.tab")],
     ["↑/↓ j/k", t("help.nav")],
     ["←/→", t("help.group")],
     ["q", t("help.quit")],
   ];
   const term: [string, string][] = [
-    ["Ctrl+]", t("help.panel")],
+    ["Ctrl+]", t("help.back")],
     ["Alt+P", t("help.altp")],
     ["Alt+←/→", t("help.switch")],
     ["Shift+PgUp/PgDn", t("help.scroll")],
@@ -752,6 +754,7 @@ export function HelpModal({ update, onClose }: { update: UpdateStatus | null; on
         <div>
           <h4>{t("gui.in_terminal")}</h4>
           {table(term)}
+          <p className="muted small" style={{ marginTop: 10 }}>{t("help.ctrlk_note")}</p>
           <h4 style={{ marginTop: 18 }}>{t("help.tip_key")}</h4>
           <p className="muted">{t("help.tip")}</p>
         </div>
@@ -856,6 +859,145 @@ export function AppearanceModal({
 }
 
 type SettingsItem = "appearance" | "lang" | "import" | "rekey" | "help";
+
+/** Uma linha da paleta Ctrl+K. */
+export type PaletteItem = {
+  id: string;
+  group: "hosts" | "actions" | "app";
+  icon: string;
+  /** classe de cor do ícone (k-ssh, ...) */
+  tone?: string;
+  title: string;
+  sub?: string;
+  key?: string;
+  disabled?: boolean;
+  /** texto usado na busca aproximada */
+  search: string;
+  /** ordem sem busca (maior primeiro) */
+  rank?: number;
+  /** `shift`: Shift+Enter (nos hosts, só seleciona) */
+  run: (shift: boolean) => void;
+};
+
+/** Paleta de comandos (Ctrl+K): hosts, ações do host selecionado e do app, com busca aproximada. */
+export function CommandPalette({
+  items,
+  actionsTitle,
+  onClose,
+}: {
+  items: PaletteItem[];
+  actionsTitle: string;
+  onClose: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const groups: [PaletteItem["group"], string][] = [
+    ["hosts", t("pal.hosts")],
+    ["actions", actionsTitle],
+    ["app", t("pal.app")],
+  ];
+  const shown = groups
+    .map(([g, title]) => {
+      let rows = items
+        .filter((x) => x.group === g)
+        .map((x) => ({ x, score: fuzzy(q, x.search) }))
+        .filter((r): r is { x: PaletteItem; score: number } => r.score !== null);
+      rows = q
+        ? rows.sort((a, b) => b.score - a.score)
+        : rows.sort((a, b) => (b.x.rank ?? 0) - (a.x.rank ?? 0));
+      const max = g === "hosts" ? (q ? 8 : 6) : 99;
+      return { g, title, rows: rows.slice(0, max).map((r) => r.x) };
+    })
+    .filter((s) => s.rows.length > 0);
+  const flat = shown.flatMap((s) => s.rows);
+  const cur = Math.min(cursor, Math.max(flat.length - 1, 0));
+
+  useEffect(() => setCursor(0), [q]);
+  useEffect(() => {
+    list.current?.querySelector(".pi.on")?.scrollIntoView({ block: "nearest" });
+  }, [cur, q]);
+
+  function run(x: PaletteItem | undefined, shift: boolean) {
+    if (!x || x.disabled) return;
+    onClose();
+    x.run(shift);
+  }
+
+  function onKey(e: React.KeyboardEvent) {
+    const n = flat.length;
+    let handled = true;
+    if (e.key === "Escape" || (e.ctrlKey && e.key.toLowerCase() === "k")) onClose();
+    else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) setCursor(n ? (cur + 1) % n : 0);
+    else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) setCursor(n ? (cur + n - 1) % n : 0);
+    else if (e.key === "PageDown") setCursor(Math.min(n - 1, cur + 8));
+    else if (e.key === "PageUp") setCursor(Math.max(0, cur - 8));
+    else if (e.key === "Enter") run(flat[cur], e.shiftKey);
+    else handled = false;
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  let idx = -1;
+  return (
+    <div className="overlay top" onMouseDown={onClose}>
+      <div className="palette" role="dialog" aria-label={t("pal.placeholder")} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
+        <label className="pal-in">
+          <span className="nf">{ICON.search}</span>
+          <input
+            autoFocus
+            value={q}
+            placeholder={t("pal.placeholder")}
+            spellCheck={false}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <kbd>Esc</kbd>
+        </label>
+        <div className="pal-list" ref={list}>
+          {flat.length === 0 && <div className="pal-empty">{t("pal.empty")}</div>}
+          {shown.map((s) => (
+            <div className="pal-grp" key={s.g}>
+              <span className="label">{s.title}</span>
+              {s.rows.map((x) => {
+                idx++;
+                const i = idx;
+                return (
+                  <div
+                    key={x.id}
+                    className={`pi${i === cur ? " on" : ""}${x.disabled ? " off" : ""}${x.tone ? ` ${x.tone}` : ""}`}
+                    onMouseMove={() => cursor !== i && setCursor(i)}
+                    onClick={(e) => run(x, e.shiftKey)}
+                  >
+                    <span className="ic">{x.icon}</span>
+                    <b>{x.title}</b>
+                    <em>{x.sub}</em>
+                    {x.key ? <kbd>{x.key}</kbd> : <span />}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+        <div className="pal-foot">
+          <span>
+            <kbd>↑↓</kbd> {t("pal.move")}
+          </span>
+          <span>
+            <kbd>Enter</kbd> {t("pal.run")}
+          </span>
+          <span>
+            <kbd>Shift+Enter</kbd> {t("pal.select")}
+          </span>
+          <span>
+            <kbd>Esc</kbd> {t("gui.close").toLowerCase()}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** Engrenagem do rodapé: reúne as opções do app num só lugar. */
 export function SettingsModal({ onPick, onClose }: { onPick: (id: SettingsItem) => void; onClose: () => void }) {

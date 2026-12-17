@@ -145,6 +145,40 @@ fn sort(entries: &mut [Entry]) {
     entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
 }
 
+/// Coluna pela qual a janela ordena a pasta.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortBy {
+    #[default]
+    Name,
+    Size,
+    Mtime,
+}
+
+/// Ordena antes do corte do limite, para "os 500 mais recentes" serem mesmo os mais recentes.
+/// Pastas sempre primeiro; empates de tamanho/data ficam em ordem de nome.
+fn sort_view(entries: &mut [Entry], by: SortBy, desc: bool) {
+    if by == SortBy::Name && desc {
+        entries.sort_by_cached_key(|e| (!e.dir, std::cmp::Reverse(e.name.to_lowercase())));
+        return;
+    }
+    sort(entries);
+    let flip = |o: std::cmp::Ordering| if desc { o.reverse() } else { o };
+    match by {
+        SortBy::Name => {}
+        SortBy::Size => entries.sort_by(|a, b| {
+            (!a.dir)
+                .cmp(&!b.dir)
+                .then_with(|| flip(a.size.cmp(&b.size)))
+        }),
+        SortBy::Mtime => entries.sort_by(|a, b| {
+            (!a.dir)
+                .cmp(&!b.dir)
+                .then_with(|| flip(a.mtime.cmp(&b.mtime)))
+        }),
+    }
+}
+
 // --- conexão ---
 
 async fn open_sftp(host: &Host, port: u16) -> Res<Conn> {
@@ -457,17 +491,39 @@ fn remote(files: &FilesState, id: u32) -> Res<Arc<Remote>> {
         .ok_or_else(|| lang::tr("files.closed"))
 }
 
+/// Como a janela quer ver a pasta: corte, filtro, ocultos, ordem e se pode reaproveitar a
+/// última listagem.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOpts {
+    limit: Option<usize>,
+    filter: Option<String>,
+    hidden: Option<bool>,
+    cached: Option<bool>,
+    sort_by: Option<SortBy>,
+    desc: Option<bool>,
+}
+
 /// Lista uma pasta. `id = None` é o computador local (`~` = home).
 #[tauri::command]
 pub async fn files_list(
     files: State<'_, FilesState>,
     id: Option<u32>,
     path: String,
-    limit: Option<usize>,
-    filter: Option<String>,
-    hidden: Option<bool>,
-    cached: Option<bool>,
+    opts: ListOpts,
 ) -> Res<Listing> {
+    let ListOpts {
+        limit,
+        filter,
+        hidden,
+        cached,
+        sort_by,
+        desc,
+    } = opts;
+    let by = sort_by.unwrap_or_default();
+    let desc = desc.unwrap_or(false);
+    // a listagem já vem por nome crescente; só reordena se a janela pediu outra ordem
+    let custom = by != SortBy::Name || desc;
     let (path, mut entries, r) = match id {
         None => {
             let p = local_path(&path);
@@ -491,6 +547,9 @@ pub async fn files_list(
             (path, Vec::clone(&entries), Some(r))
         }
     };
+    if custom {
+        sort_view(&mut entries, by, desc);
+    }
     let total = shape(
         &mut entries,
         limit,
@@ -499,7 +558,7 @@ pub async fn files_list(
     );
     if let Some(r) = r {
         resolve_links(&r, &mut entries).await;
-        sort(&mut entries);
+        sort_view(&mut entries, by, desc);
     }
     Ok(Listing {
         path,
@@ -1061,6 +1120,64 @@ pub fn files_cancel(files: State<'_, FilesState>, job: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_view_keeps_folders_first_and_orders_by_column() {
+        let e = |name: &str, dir: bool, size: u64, mtime: Option<u64>| Entry {
+            name: name.into(),
+            path: name.into(),
+            dir,
+            link: false,
+            size,
+            mtime,
+        };
+        let names = |v: &[Entry]| {
+            v.iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut v = vec![
+            e("b.txt", false, 30, Some(10)),
+            e("Zeta", true, 0, Some(5)),
+            e("a.txt", false, 10, Some(30)),
+            e("alfa", true, 0, Some(50)),
+            e("c.txt", false, 10, None),
+        ];
+        sort_view(&mut v, SortBy::Name, false);
+        assert_eq!(names(&v), "alfa Zeta a.txt b.txt c.txt");
+        sort_view(&mut v, SortBy::Name, true);
+        assert_eq!(names(&v), "Zeta alfa c.txt b.txt a.txt");
+        sort_view(&mut v, SortBy::Mtime, true);
+        assert_eq!(names(&v), "alfa Zeta a.txt b.txt c.txt");
+        sort_view(&mut v, SortBy::Mtime, false);
+        assert_eq!(names(&v), "Zeta alfa c.txt b.txt a.txt");
+        // empate de tamanho: ordem de nome crescente, nos dois sentidos
+        sort_view(&mut v, SortBy::Size, true);
+        assert_eq!(names(&v), "alfa Zeta b.txt a.txt c.txt");
+        sort_view(&mut v, SortBy::Size, false);
+        assert_eq!(names(&v), "alfa Zeta a.txt c.txt b.txt");
+    }
+
+    #[test]
+    fn sort_view_applies_before_the_limit() {
+        let mut v: Vec<Entry> = (0..10)
+            .map(|i| Entry {
+                name: format!("f{i}"),
+                path: format!("f{i}"),
+                dir: false,
+                link: false,
+                size: i,
+                mtime: Some(i),
+            })
+            .collect();
+        sort_view(&mut v, SortBy::Mtime, true);
+        assert_eq!(shape(&mut v, Some(3), None, false), 10);
+        assert_eq!(
+            v.iter().map(|e| e.mtime.unwrap()).collect::<Vec<_>>(),
+            [9, 8, 7]
+        );
+    }
 
     #[test]
     fn file_only_hosts_use_their_own_port() {

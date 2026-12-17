@@ -4,6 +4,7 @@ import {
   type CopyEvent,
   type FileEntry,
   type FileProto,
+  type FileSort,
   filesCancel,
   filesClose,
   filesCopy,
@@ -35,7 +36,7 @@ type Pane = {
   filter: string;
 };
 
-type Job = {
+export type Job = {
   id: number;
   upload: boolean;
   label: string;
@@ -73,6 +74,24 @@ const emptyPane = (): Pane => ({
 /** Quantos itens carregar por vez (0 = todos); a escolha fica salva. */
 const LIMITS = [200, 500, 1000, 0];
 const LIMIT_KEY = "sshdeck.files.limit";
+const SORT_KEY = "sshdeck.files.sort";
+type Sort = { by: FileSort; desc: boolean };
+const SORTS: FileSort[] = ["name", "size", "mtime"];
+/** ordem de cada coluna (local, remota), lembrada entre aberturas */
+function savedSorts(): [Sort, Sort] {
+  const ok = (x: unknown): x is Sort =>
+    !!x && SORTS.includes((x as Sort).by) && typeof (x as Sort).desc === "boolean";
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SORT_KEY) ?? "null");
+    if (Array.isArray(v) && ok(v[0]) && ok(v[1])) return [v[0], v[1]];
+  } catch {
+    /* valor estragado: volta ao padrão */
+  }
+  return [
+    { by: "name", desc: false },
+    { by: "name", desc: false },
+  ];
+}
 const savedLimit = () => {
   const n = Number(localStorage.getItem(LIMIT_KEY) ?? 500);
   return LIMITS.includes(n) ? n : 500;
@@ -105,6 +124,24 @@ function parent(path: string) {
 }
 const join = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
 
+/** Pedaços clicáveis do caminho: [rótulo, caminho até ali]; a pasta pessoal vira "~". */
+function crumbs(path: string, home: string): [string, string][] {
+  if (!path) return [];
+  let base = "";
+  let rest = path;
+  const out: [string, string][] = [];
+  if (home && (path === home || path.startsWith(home + "/"))) {
+    out.push(["~", home]);
+    base = home;
+    rest = path.slice(home.length);
+  } else out.push(["/", "/"]);
+  for (const part of rest.split("/").filter(Boolean)) {
+    base = base === "/" || base === "" ? `/${part}` : `${base}/${part}`;
+    out.push([part, base]);
+  }
+  return out;
+}
+
 type Props = {
   alias: string;
   proto: FileProto;
@@ -117,6 +154,8 @@ type Props = {
   /** botão Desconectar: fecha a aba e volta para a tela do host */
   onDisconnect: () => void;
   onClick: () => void;
+  /** as cópias desta aba vão para a fila de transferências do app */
+  onJobs?: (jobs: Job[]) => void;
 };
 
 /**
@@ -133,12 +172,14 @@ export default function FilesTab({
   onReady,
   onDisconnect,
   onClick,
+  onJobs,
 }: Props) {
   const [rid, setRid] = useState<number | null>(null);
   const [panes, setPanes] = useState<[Pane, Pane]>([emptyPane(), emptyPane()]);
   const [side, setSide] = useState(1);
   const [hidden, setHidden] = useState(false);
   const [limit, setLimit] = useState(savedLimit);
+  const [sorts, setSorts] = useState<[Sort, Sort]>(savedSorts);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [pathEdit, setPathEdit] = useState<[string | null, string | null]>([null, null]);
@@ -151,14 +192,16 @@ export default function FilesTab({
   // A cópia já pode estar rodando no Rust antes de filesCopy devolver o id.
   const activeCopies = useRef(new Set<{ id?: number }>());
   // o load lê sempre os valores atuais (é chamado de callbacks antigos, como o fim de uma cópia)
-  const opts = useRef({ limit, hidden, panes });
-  opts.current = { limit, hidden, panes };
+  const opts = useRef({ limit, hidden, panes, sorts });
+  opts.current = { limit, hidden, panes, sorts };
   const filterTimer = useRef(0);
   /** filtro atual de cada coluna (a recarga lê daqui, sem esperar o estado) */
   const filters = useRef<[string, string]>(["", ""]);
   const filterInputs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
-  const cb = useRef({ onStatus, onFail, onReady });
-  cb.current = { onStatus, onFail, onReady };
+  const cb = useRef({ onStatus, onFail, onReady, onJobs });
+  cb.current = { onStatus, onFail, onReady, onJobs };
+  /** pasta pessoal do computador (o "~" do caminho) */
+  const localHome = useRef("");
 
   const idOf = (s: number) => (s === 0 ? null : ridRef.current);
   // A raiz SMB lista compartilhamentos, não arquivos de uma pasta.
@@ -182,7 +225,7 @@ export default function FilesTab({
    * mudou (mais itens, filtro, opções); o servidor remoto não é consultado de novo.
    */
   const load = useCallback(async (s: number, path: string, keepSel = false, more = false, cached = more) => {
-    const { limit, hidden, panes } = opts.current;
+    const { limit, hidden, panes, sorts } = opts.current;
     const cur = panes[s];
     const samePath = cur.path === path;
     // pasta nova: o filtro da anterior não vale mais
@@ -192,7 +235,15 @@ export default function FilesTab({
       limit === 0 ? 0 : more ? cur.entries.length + limit : keepSel && samePath ? Math.max(limit, cur.entries.length) : limit;
     setPane(s, (p) => ({ ...p, loading: true, error: "" }));
     try {
-      const r = await filesList(s === 0 ? null : ridRef.current, path, { limit: want, filter, hidden, cached });
+      const r = await filesList(s === 0 ? null : ridRef.current, path, {
+        limit: want,
+        filter,
+        hidden,
+        cached,
+        sortBy: sorts[s].by,
+        desc: sorts[s].desc,
+      });
+      if (s === 0 && path === "~" && !localHome.current) localHome.current = r.path;
       setPane(s, (p) => {
         const same = p.path === r.path;
         return {
@@ -251,6 +302,8 @@ export default function FilesTab({
     if (activeCopies.current.size) setDialog({ kind: "disconnect" });
     else disconnect();
   }
+
+  useEffect(() => cb.current.onJobs?.(jobs), [jobs]);
 
   useEffect(() => {
     if (visible && focused && !dialog) lists[side].current?.focus();
@@ -476,6 +529,20 @@ export default function FilesTab({
     else filterTimer.current = window.setTimeout(run, 250);
   }
 
+  /** clique no título da coluna: a mesma coluna inverte; outra começa crescente (data e tamanho: maior primeiro) */
+  function sortBy(s: number, by: FileSort) {
+    const cur = opts.current.sorts[s];
+    const next: Sort = cur.by === by ? { by, desc: !cur.desc } : { by, desc: by !== "name" };
+    const all: [Sort, Sort] = [opts.current.sorts[0], opts.current.sorts[1]];
+    all[s] = next;
+    opts.current.sorts = all;
+    setSorts(all);
+    localStorage.setItem(SORT_KEY, JSON.stringify(all));
+    const path = opts.current.panes[s].path;
+    // a pasta não mudou: reordena a última listagem, sem ir ao servidor
+    if (path && (s === 0 || ridRef.current !== null)) void load(s, path, true, false, true);
+  }
+
   // ocultos e limite valem para as duas colunas: lista de novo
   const firstOpts = useRef(true);
   useEffect(() => {
@@ -521,57 +588,34 @@ export default function FilesTab({
         }}
       >
         <div className="fhead">
-          <div className="ftitle-row">
-            <span className="ftitle">
-              <span className="nf">{remote ? (proto === "ftp" ? ICON.globe : ICON.server) : ICON.laptop}</span>{" "}
-              {title}
-            </span>
-            {remote && (
+          <span className={`who${remote ? ` k-${proto}` : ""}`}>
+            <span className="nf">{remote ? (proto === "ftp" ? ICON.globe : proto === "smb" ? ICON.folderOpen : ICON.server) : ICON.laptop}</span>
+            {remote ? alias : t("files.local")}
+            {remote && <em>{proto.toUpperCase()}</em>}
+          </span>
+          <span className="tools">
+            {remote ? (
               <button
-                className="btn small danger"
-                title={`${t("gui.disconnect")} (Ctrl+D)`}
-                onClick={requestDisconnect}
+                className="icon-btn"
+                title={`${t("files.download")} (F5)`}
+                disabled={rid === null || shareList}
+                onClick={() => copy(1, targets(1))}
               >
-                <span className="nf">{ICON.power}</span> {t("gui.disconnect")}
+                {ICON.left}
+              </button>
+            ) : (
+              <button
+                className="icon-btn"
+                title={shareList ? t("files.smb_pick_share") : `${t("files.upload")} (F5)`}
+                disabled={rid === null || !remoteWritable}
+                onClick={() => copy(0, targets(0))}
+              >
+                {ICON.right}
               </button>
             )}
-          </div>
-          <div className="fpath">
             <button className="icon-btn" title={`${t("files.up")} (Backspace)`} onClick={() => void load(s, parent(p.path))}>
               {ICON.up}
             </button>
-            {editing === null ? (
-              <span
-                className="path mono"
-                title={`${p.path} (Ctrl+L)`}
-                onDoubleClick={() => setPathEdit((pe) => (s === 0 ? [p.path, pe[1]] : [pe[0], p.path]))}
-              >
-                <bdi>{p.path}</bdi>
-              </span>
-            ) : (
-              <input
-                className="input mono"
-                autoFocus
-                value={editing}
-                spellCheck={false}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setPathEdit((pe) => (s === 0 ? [v, pe[1]] : [pe[0], v]));
-                }}
-                onBlur={() => setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]))}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === "Enter") {
-                    void load(s, editing);
-                    setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]));
-                    lists[s].current?.focus();
-                  } else if (e.key === "Escape") {
-                    setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]));
-                    lists[s].current?.focus();
-                  }
-                }}
-              />
-            )}
             <button className="icon-btn" title={`${t("files.refresh")} (Ctrl+R)`} onClick={() => void load(s, p.path, true)}>
               {ICON.refresh}
             </button>
@@ -583,13 +627,65 @@ export default function FilesTab({
             >
               {ICON.folderPlus}
             </button>
-          </div>
-          <label className="ffilter">
-            <span className="nf">{ICON.search}</span>
+            {remote && (
+              <button className="icon-btn danger" title={`${t("gui.disconnect")} (Ctrl+D)`} onClick={requestDisconnect}>
+                {ICON.power}
+              </button>
+            )}
+          </span>
+        </div>
+        <div className="fpath">
+          {editing === null ? (
+            <span
+              className="crumbs mono"
+              title={`${p.path} (Ctrl+L)`}
+              onDoubleClick={() => setPathEdit((pe) => (s === 0 ? [p.path, pe[1]] : [pe[0], p.path]))}
+            >
+              <span className="crumbs-in">
+                {crumbs(p.path, remote ? "" : localHome.current).map(([label, to], i, all) => (
+                  <span key={to} className="crumb">
+                    {i > 0 && !(i === 1 && all[0][1] === "/") && <span className="sep">/</span>}
+                    <button
+                      type="button"
+                      className={i === all.length - 1 ? "last" : ""}
+                      onClick={() => to !== p.path && void load(s, to)}
+                    >
+                      {label}
+                    </button>
+                  </span>
+                ))}
+              </span>
+            </span>
+          ) : (
+            <input
+              className="path-input mono"
+              autoFocus
+              value={editing}
+              spellCheck={false}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPathEdit((pe) => (s === 0 ? [v, pe[1]] : [pe[0], v]));
+              }}
+              onBlur={() => setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]))}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  void load(s, editing);
+                  setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]));
+                  lists[s].current?.focus();
+                } else if (e.key === "Escape") {
+                  setPathEdit((pe) => (s === 0 ? [null, pe[1]] : [pe[0], null]));
+                  lists[s].current?.focus();
+                }
+              }}
+            />
+          )}
+          <label className={`ffilter${p.filter ? " on" : ""}`}>
+            <span className="nf">{ICON.filter}</span>
             <input
               ref={filterInputs[s]}
               value={p.filter}
-              placeholder={t("files.filter")}
+              placeholder={t("files.filter_short")}
               spellCheck={false}
               onChange={(e) => setFilter(s, e.target.value)}
               onKeyDown={(e) => {
@@ -603,13 +699,32 @@ export default function FilesTab({
                 }
               }}
             />
-            {!p.filter && <kbd>Ctrl+F</kbd>}
+            {!p.filter && <kbd>Ctrl F</kbd>}
           </label>
         </div>
         <div className="fcols">
-          <span>{t("files.name")}</span>
-          <span className="num">{t("files.size")}</span>
-          <span>{t("files.modified")}</span>
+          <span />
+          {(
+            [
+              ["name", t("files.name"), ""],
+              ["size", t("files.size"), " num"],
+              ["mtime", t("files.modified"), ""],
+            ] as [FileSort, string, string][]
+          ).map(([by, label, cls]) => {
+            const on = sorts[s].by === by;
+            return (
+              <button
+                key={by}
+                type="button"
+                className={`fsort${cls}${on ? " on" : ""}`}
+                title={t("files.sort_hint")}
+                onClick={() => sortBy(s, by)}
+              >
+                {label}
+                <span className="nf">{on ? (sorts[s].desc ? ICON.sortDown : ICON.sortUp) : ""}</span>
+              </button>
+            );
+          })}
           {p.loading && <div className="fload" role="progressbar" aria-label={t("transfer.loading")} />}
         </div>
         <div
@@ -658,8 +773,8 @@ export default function FilesTab({
                   {e.name}
                   {e.link && <span className="nf faint flink">{ICON.link}</span>}
                 </span>
-                <span className="num faint">{e.dir ? "" : fmtSize(e.size)}</span>
-                <span className="faint">{fmtDate(e.mtime)}</span>
+                <span className="num fsize">{e.dir ? "" : fmtSize(e.size)}</span>
+                <span className="fdate">{fmtDate(e.mtime)}</span>
               </div>
             ))
           )}
@@ -700,63 +815,8 @@ export default function FilesTab({
     >
       <div className="fpanes">
         {paneView(0)}
-        <div className="fmiddle">
-          <button
-            className="icon-btn"
-            title={shareList ? t("files.smb_pick_share") : `${t("files.upload")} (F5)`}
-            disabled={rid === null || !remoteWritable}
-            onClick={() => copy(0, targets(0))}
-          >
-            {ICON.right}
-          </button>
-          <button
-            className="icon-btn"
-            title={`${t("files.download")} (F5)`}
-            disabled={rid === null || shareList}
-            onClick={() => copy(1, targets(1))}
-          >
-            {ICON.left}
-          </button>
-        </div>
         {paneView(1)}
       </div>
-
-      {jobs.length > 0 && (
-        <div className="fjobs">
-          {jobs.map((j) => {
-            const pct = j.total ? Math.min(100, Math.floor((j.done / j.total) * 100)) : j.finished ? 100 : 0;
-            return (
-              <div key={j.id} className={`fjob${j.error ? " bad" : ""}`}>
-                <span className="nf">{j.upload ? ICON.upload : ICON.download}</span>
-                <span className="fname">{j.label}</span>
-                <span className="faint nums">
-                  {j.error
-                    ? j.error
-                    : j.cancelled
-                      ? t("files.cancelled")
-                      : j.finished
-                        ? t("files.done")
-                        : j.total
-                          ? `${pct}% · ${fmtSize(j.done)} / ${fmtSize(j.total)} · ${fmtSize(j.rate)}/s · ${j.filesDone}/${j.filesTotal}`
-                          : t("ui.transfer_preparing")}
-                </span>
-                <div className="bar">
-                  <div style={{ width: `${pct}%` }} />
-                </div>
-                <button
-                  className="icon-btn"
-                  title={j.finished ? t("gui.close") : t("files.cancel")}
-                  onClick={() =>
-                    j.finished ? setJobs((js) => js.filter((x) => x.id !== j.id)) : void filesCancel(j.id)
-                  }
-                >
-                  {ICON.close}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {d?.kind === "mkdir" && (
         <Prompt

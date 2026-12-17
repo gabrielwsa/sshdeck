@@ -173,8 +173,9 @@ export const filesClose = (id: number) => invoke<void>("files_close", { id });
 export const filesList = (
   id: number | null,
   path: string,
-  opts: { limit: number; filter: string; hidden: boolean; cached?: boolean },
-) => invoke<FileListing>("files_list", { id, path, ...opts });
+  opts: { limit: number; filter: string; hidden: boolean; cached?: boolean; sortBy?: FileSort; desc?: boolean },
+) => invoke<FileListing>("files_list", { id, path, opts });
+export type FileSort = "name" | "size" | "mtime";
 /** quais destes nomes já existem na pasta */
 export const filesExisting = (id: number | null, dir: string, names: string[]) =>
   invoke<string[]>("files_existing", { id, dir, names });

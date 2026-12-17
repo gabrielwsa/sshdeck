@@ -1120,6 +1120,10 @@ files.size:
   pt: "Tamanho"
   en: "Size"
   es: "Tamaño"
+files.sort_hint:
+  pt: "Ordenar por esta coluna (clique de novo para inverter)"
+  en: "Sort by this column (click again to reverse)"
+  es: "Ordenar por esta columna (clic de nuevo para invertir)"
 files.modified:
   pt: "Modificado"
   en: "Modified"
@@ -1217,9 +1221,9 @@ files.all:
   en: "all"
   es: "todos"
 files.help_f:
-  pt: "transferir: rsync, SFTP ou FTP (navegador de arquivos)"
-  en: "transfer: rsync, SFTP or FTP (file browser)"
-  es: "transferir: rsync, SFTP o FTP (explorador de archivos)"
+  pt: "arquivos: SFTP ou FTP (SSH), SMB (RDP)"
+  en: "files: SFTP or FTP (SSH), SMB (RDP)"
+  es: "archivos: SFTP o FTP (SSH), SMB (RDP)"
 files.disconnected:
   pt: "%{proto} desconectado de %{alias}"
   en: "%{proto} disconnected from %{alias}"
@@ -1344,3 +1348,257 @@ help.appearance:
   pt: "aparência: cores e jeito da lista"
   en: "appearance: colors and list layout"
   es: "apariencia: colores y forma de la lista"
+
+# --- redesenho B (rail, lista com filtros, cards, paleta Ctrl+K, fila) ---
+ago.min:
+  pt: "%{n} min"
+  en: "%{n} min"
+  es: "%{n} min"
+ago.h:
+  pt: "%{n} h"
+  en: "%{n} h"
+  es: "%{n} h"
+ago.d:
+  pt: "%{n} d"
+  en: "%{n} d"
+  es: "%{n} d"
+ago.w:
+  pt: "%{n} sem"
+  en: "%{n} wk"
+  es: "%{n} sem"
+cap.terminal:
+  pt: "Terminal"
+  en: "Terminal"
+  es: "Terminal"
+cap.terminal_d:
+  pt: "Abrir sessão SSH"
+  en: "Open an SSH session"
+  es: "Abrir sesión SSH"
+cap.files:
+  pt: "Arquivos"
+  en: "Files"
+  es: "Archivos"
+cap.files_d:
+  pt: "SFTP ou FTP em dois painéis"
+  en: "SFTP or FTP in two panes"
+  es: "SFTP o FTP en dos paneles"
+cap.rsync:
+  pt: "Transferir"
+  en: "Transfer"
+  es: "Transferir"
+cap.rsync_d:
+  pt: "rsync com progresso"
+  en: "rsync with progress"
+  es: "rsync con progreso"
+cap.copy_d:
+  pt: "Para o sudo; limpa em 45 s"
+  en: "For sudo; cleared in 45 s"
+  es: "Para sudo; se borra en 45 s"
+cap.copyid:
+  pt: "Instalar chave"
+  en: "Install key"
+  es: "Instalar clave"
+cap.collect:
+  pt: "Coletar info"
+  en: "Collect info"
+  es: "Recolectar info"
+cap.collect_d:
+  pt: "Sistema, CPU, memória"
+  en: "System, CPU, memory"
+  es: "Sistema, CPU, memoria"
+cap.rdp:
+  pt: "Abrir RDP"
+  en: "Open RDP"
+  es: "Abrir RDP"
+cap.rdp_d:
+  pt: "Área de trabalho remota numa aba"
+  en: "Remote desktop in a tab"
+  es: "Escritorio remoto en una pestaña"
+cap.smb_d:
+  pt: "SMB em dois painéis"
+  en: "SMB in two panes"
+  es: "SMB en dos paneles"
+cap.typepw_d:
+  pt: "Digita a senha na sessão"
+  en: "Types the password in the session"
+  es: "Escribe la contraseña en la sesión"
+cap.open_files:
+  pt: "Abrir arquivos"
+  en: "Open files"
+  es: "Abrir archivos"
+cap.open_files_d:
+  pt: "%{proto} em dois painéis"
+  en: "%{proto} in two panes"
+  es: "%{proto} en dos paneles"
+cap.online:
+  pt: "online"
+  en: "online"
+  es: "en línea"
+cap.cpu:
+  pt: "CPU"
+  en: "CPU"
+  es: "CPU"
+cap.cores:
+  pt: "%{n} núcleos"
+  en: "%{n} cores"
+  es: "%{n} núcleos"
+cap.memory:
+  pt: "Memória"
+  en: "Memory"
+  es: "Memoria"
+act.session_open:
+  pt: "Sessão aberta"
+  en: "Session open"
+  es: "Sesión abierta"
+act.last_used:
+  pt: "Último uso"
+  en: "Last used"
+  es: "Último uso"
+act.collected:
+  pt: "Coletado"
+  en: "Collected"
+  es: "Recolectado"
+act.updated:
+  pt: "Editado"
+  en: "Edited"
+  es: "Editado"
+act.created:
+  pt: "Criado"
+  en: "Created"
+  es: "Creado"
+rail.hosts:
+  pt: "Hosts"
+  en: "Hosts"
+  es: "Hosts"
+rail.sessions:
+  pt: "Sessões"
+  en: "Sessions"
+  es: "Sesiones"
+chip.all:
+  pt: "Todos"
+  en: "All"
+  es: "Todos"
+chip.files:
+  pt: "Arq."
+  en: "Files"
+  es: "Arch."
+chip.files_tip:
+  pt: "Só os de arquivos: SFTP, FTP e SMB"
+  en: "File hosts only: SFTP, FTP and SMB"
+  es: "Solo los de archivos: SFTP, FTP y SMB"
+list.open_now:
+  pt: "Abertos agora"
+  en: "Open now"
+  es: "Abiertos ahora"
+list.others:
+  pt: "Outros"
+  en: "Others"
+  es: "Otros"
+gui.search_short:
+  pt: "Buscar"
+  en: "Search"
+  es: "Buscar"
+top.cmd:
+  pt: "Ir para host ou ação…"
+  en: "Go to host or action…"
+  es: "Ir a host o acción…"
+tabs.new:
+  pt: "Abrir host ou ação"
+  en: "Open host or action"
+  es: "Abrir host o acción"
+pal.hosts:
+  pt: "Hosts"
+  en: "Hosts"
+  es: "Hosts"
+pal.actions:
+  pt: "Ações · %{alias}"
+  en: "Actions · %{alias}"
+  es: "Acciones · %{alias}"
+pal.app:
+  pt: "Aplicativo"
+  en: "App"
+  es: "Aplicación"
+pal.placeholder:
+  pt: "Buscar host ou ação…"
+  en: "Search host or action…"
+  es: "Buscar host o acción…"
+pal.empty:
+  pt: "Nada encontrado."
+  en: "Nothing found."
+  es: "Nada encontrado."
+pal.move:
+  pt: "navegar"
+  en: "move"
+  es: "navegar"
+pal.run:
+  pt: "abrir"
+  en: "open"
+  es: "abrir"
+pal.select:
+  pt: "só selecionar o host"
+  en: "just select the host"
+  es: "solo seleccionar el host"
+pal.theme:
+  pt: "Tema e lista de hosts"
+  en: "Theme and host list"
+  es: "Tema y lista de hosts"
+queue.active:
+  pt: "%{n} ativa(s)"
+  en: "%{n} active"
+  es: "%{n} activa(s)"
+queue.clear:
+  pt: "Limpar concluídas"
+  en: "Clear finished"
+  es: "Limpiar terminadas"
+queue.empty:
+  pt: "Nenhuma transferência em andamento."
+  en: "No transfers running."
+  es: "Ninguna transferencia en curso."
+queue.done:
+  pt: "concluído"
+  en: "done"
+  es: "terminado"
+sb.sessions:
+  pt: "%{n} sessão(ões)"
+  en: "%{n} session(s)"
+  es: "%{n} sesión(es)"
+sb.transfers:
+  pt: "%{n} transferência(s)"
+  en: "%{n} transfer(s)"
+  es: "%{n} transferencia(s)"
+h.back:
+  pt: "voltar"
+  en: "back"
+  es: "volver"
+h.commands:
+  pt: "comandos"
+  en: "commands"
+  es: "comandos"
+files.filter_short:
+  pt: "Filtrar"
+  en: "Filter"
+  es: "Filtrar"
+help.ctrlk:
+  pt: "Paleta de comandos: hosts e ações"
+  en: "Command palette: hosts and actions"
+  es: "Paleta de comandos: hosts y acciones"
+help.ctrlk_note:
+  pt: "Com o foco num terminal ou no RDP, Ctrl+K vai para o servidor: use Ctrl+] antes."
+  en: "With a terminal or RDP focused, Ctrl+K goes to the server: press Ctrl+] first."
+  es: "Con el foco en una terminal o en RDP, Ctrl+K va al servidor: use Ctrl+] antes."
+help.t:
+  pt: "Fila de transferências"
+  en: "Transfer queue"
+  es: "Cola de transferencias"
+help.back:
+  pt: "Voltar para os hosts"
+  en: "Back to the hosts"
+  es: "Volver a los hosts"
+cap.goto:
+  pt: "Ver sessão"
+  en: "Show session"
+  es: "Ver sesión"
+cap.copy_d_other:
+  pt: "Área de transferência; limpa em 45 s"
+  en: "Clipboard; cleared in 45 s"
+  es: "Portapapeles; se borra en 45 s"

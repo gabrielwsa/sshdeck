@@ -1,28 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { type FileProto, type FilesProbe, filesProbe } from "./api";
 import { t } from "./i18n";
 import { ICON } from "./ui";
 
-type Choice = "rsync" | Exclude<FileProto, "smb">;
+type Choice = Exclude<FileProto, "smb">;
 
 /**
- * Botão "Transferir" dos detalhes do host: rsync (popup), SFTP e FTP (navegador de arquivos em
- * aba). Ao abrir, testa as portas do SFTP e do FTP e desabilita o que não responde.
+ * Card "Arquivos" dos hosts SSH: abre o navegador de arquivos por SFTP ou FTP (em aba). Ao
+ * abrir, testa as portas e desabilita o que não responde. O rsync tem o card próprio.
  */
 export function TransferMenu({
   alias,
   open,
-  rsyncBusy,
-  onOpen,
   onClose,
   onPick,
+  trigger,
 }: {
   alias: string;
   open: boolean;
-  rsyncBusy: boolean;
-  onOpen: () => void;
   onClose: () => void;
   onPick: (c: Choice) => void;
+  /** o card/botão que abre e fecha o menu */
+  trigger: ReactNode;
 }) {
   const [probe, setProbe] = useState<FilesProbe | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -51,13 +50,6 @@ export function TransferMenu({
   }, [open, alias]);
 
   const items: { id: Choice; label: string; icon: string; note: string; ok: boolean }[] = [
-    {
-      id: "rsync",
-      label: "rsync",
-      icon: ICON.transfer,
-      note: rsyncBusy ? t("files.rsync_busy") : t("files.rsync_note"),
-      ok: !rsyncBusy,
-    },
     {
       id: "sftp",
       label: "SFTP",
@@ -88,9 +80,8 @@ export function TransferMenu({
     else if (e.key === "ArrowDown" || e.key === "j") setCursor((c) => (c + 1) % items.length);
     else if (e.key === "ArrowUp" || e.key === "k") setCursor((c) => (c + items.length - 1) % items.length);
     else if (e.key === "Enter" && items[cursor].ok) onPick(items[cursor].id);
-    else if (e.key === "r" && items[0].ok) onPick("rsync");
-    else if (e.key === "s" && items[1].ok) onPick("sftp");
-    else if (e.key === "f" && items[2].ok) onPick("ftp");
+    else if (e.key === "s" && items[0].ok) onPick("sftp");
+    else if (e.key === "f" && items[1].ok) onPick("ftp");
     else handled = false;
     if (handled) {
       e.preventDefault();
@@ -100,10 +91,7 @@ export function TransferMenu({
 
   return (
     <div className="dropdown">
-      <button className={`btn${open ? " on" : ""}`} title={`${t("files.transfer")} (f)`} onClick={open ? onClose : onOpen}>
-        <span className="nf">{ICON.transfer}</span> {t("files.transfer")}{" "}
-        <span className="nf caret">{ICON.chevronDown}</span>
-      </button>
+      {trigger}
       {open && (
         <div ref={box} className="menu" tabIndex={-1} onKeyDown={onKey}>
           {items.map((it, i) => (
@@ -117,9 +105,9 @@ export function TransferMenu({
               <span className="nf">{it.icon}</span>
               <span className="label">{it.label}</span>
               <span className="note">
-                {!probe && it.id !== "rsync" && <span className="nf spin">{ICON.spinner}</span>} {it.note}
+                {!probe && <span className="nf spin">{ICON.spinner}</span>} {it.note}
               </span>
-              <kbd>{it.id === "rsync" ? "r" : it.id === "sftp" ? "s" : "f"}</kbd>
+              <kbd>{it.id === "sftp" ? "s" : "f"}</kbd>
             </button>
           ))}
           {probe && (!probe.sftp || !probe.ftp) && <div className="menu-foot">{t("files.port_hint")}</div>}

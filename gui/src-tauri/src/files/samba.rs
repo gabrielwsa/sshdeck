@@ -112,9 +112,17 @@ impl Session {
             };
             let shares = client.share_enum_level1().await.map_err(err)?;
             *root = Some(client);
-            return Ok(shares
+            let mut disks: Vec<_> = shares
                 .into_iter()
-                .filter(|s| s.share_type & 0x80ff_ffff == 0 && component(&s.name))
+                .filter(|s| is_disk_share(s.share_type, &s.name) && component(&s.name))
+                .collect();
+            if disks.is_empty() {
+                return Err("SMB: the server shares no folders with this user".into());
+            }
+            // pastas compartilhadas primeiro, depois as administrativas (C$, D$)
+            disks.sort_by_key(|s| s.share_type & STYPE_SPECIAL != 0);
+            return Ok(disks
+                .into_iter()
                 .map(|s| Entry {
                     path: join("/", &s.name),
                     name: s.name,
@@ -846,6 +854,15 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 
+const STYPE_SPECIAL: u32 = 0x8000_0000;
+
+/// Compartilhamento de disco, incluindo os administrativos (C$, D$): num Windows sem pastas
+/// compartilhadas eles são o único jeito de chegar aos arquivos. IPC$ e impressoras ficam
+/// de fora pelo tipo; ADMIN$ (a pasta do Windows) só polui a lista.
+fn is_disk_share(share_type: u32, name: &str) -> bool {
+    share_type & !STYPE_SPECIAL == 0 && !name.eq_ignore_ascii_case("ADMIN$")
+}
+
 fn component(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0'])
 }
@@ -873,6 +890,15 @@ fn target(path: &str) -> Res<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_disk_shares_are_listed_but_ipc_admin_and_printers_are_not() {
+        assert!(is_disk_share(0, "Compartido"));
+        assert!(is_disk_share(STYPE_SPECIAL, "C$"));
+        assert!(!is_disk_share(STYPE_SPECIAL, "ADMIN$"));
+        assert!(!is_disk_share(STYPE_SPECIAL | 3, "IPC$"));
+        assert!(!is_disk_share(1, "HP-LaserJet"));
+    }
 
     // One FILE_FULL_DIR_INFORMATION record (MS-FSCC 2.4.14).
     fn full_dir_record(name: &str, attrs: u32, ea_or_tag: u32, last: bool) -> Vec<u8> {

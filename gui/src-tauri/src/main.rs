@@ -119,6 +119,18 @@ fn password_of(state: &AppState, alias: &str) -> Res<Zeroizing<String>> {
 }
 
 /// "missing" (criar), "locked" (pedir a senha) ou "unlocked".
+/// Ctrl+Shift+C no terminal: o WebKitGTK não deixa o JS escrever no clipboard sem permissão.
+#[tauri::command]
+fn clip_write(text: String) -> Res<()> {
+    clip::set_text(&text).ok_or_else(|| "clipboard indisponível".to_string())
+}
+
+/// Ctrl+Shift+V no terminal.
+#[tauri::command]
+fn clip_read() -> Res<String> {
+    clip::text().ok_or_else(|| "clipboard vazio ou indisponível".to_string())
+}
+
 #[tauri::command]
 fn vault_state(state: State<AppState>) -> &'static str {
     if state.vault.lock().unwrap().is_some() {
@@ -813,6 +825,8 @@ fn main() {
             update::update_download,
             update::update_install,
             update::update_open_page,
+            clip_write,
+            clip_read,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o sshdeck");

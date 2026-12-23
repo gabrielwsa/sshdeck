@@ -19,7 +19,7 @@ import {
 } from "./api";
 import { t } from "./i18n";
 import { ICON, KIND_ICON, KIND_LABEL, KINDS, fuzzy } from "./ui";
-import { THEMES, type HostLayout, type ThemeId } from "./theme";
+import { MODES, THEMES, type HostLayout, type ModePref, type ThemeId } from "./theme";
 import { Select } from "./Select";
 
 /** Janela modal: Esc fecha (o App ignora as teclas enquanto ela está aberta). */
@@ -698,6 +698,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
   ];
   const term: [string, string][] = [
     ["Ctrl+]", t("help.back")],
+    ["Ctrl+Shift+C / V", t("help.copy_paste")],
     ["Alt+P", t("help.altp")],
     ["Alt+←/→", t("help.switch")],
     ["Shift+PgUp/PgDn", t("help.scroll")],
@@ -747,24 +748,29 @@ function arrowFocus(e: React.KeyboardEvent<HTMLElement>) {
   (sib as HTMLElement | null)?.focus();
 }
 
-/** Aparência: o jeito da lista de hosts e o esquema de cores (vale na hora). */
+/** Aparência: modo (claro/escuro/sistema), jeito da lista de hosts e cor de destaque (vale na hora). */
 export function AppearanceModal({
   theme,
   layout,
+  mode,
   onTheme,
   onLayout,
+  onMode,
   onClose,
 }: {
   theme: ThemeId;
   layout: HostLayout;
+  mode: ModePref;
   onTheme: (id: ThemeId) => void;
   onLayout: (l: HostLayout) => void;
+  onMode: (m: ModePref) => void;
   onClose: () => void;
 }) {
   const layouts: [HostLayout, string, string, string][] = [
     ["groups", ICON.folderOpen, t("gui.layout_groups"), t("gui.layout_groups_note")],
     ["flat", ICON.list, t("gui.layout_flat"), t("gui.layout_flat_note")],
   ];
+  const modeIcon: Record<ModePref, string> = { light: ICON.sun, dark: ICON.moon, system: ICON.desktop };
   return (
     <Modal
       title={t("gui.appearance")}
@@ -776,13 +782,30 @@ export function AppearanceModal({
         </button>
       }
     >
+      <h4 className="ap-title">{t("gui.mode")}</h4>
+      <div className="mode-pick">
+        {MODES.map((id) => (
+          <button
+            key={id}
+            className={`layout-opt${mode === id ? " on" : ""}`}
+            autoFocus={mode === id}
+            onClick={() => onMode(id)}
+            onKeyDown={arrowFocus}
+          >
+            <span className="nf layout-ico">{modeIcon[id]}</span>
+            <span className="layout-text">
+              <span className="layout-name">{t(`mode.${id}`)}</span>
+            </span>
+            {mode === id && <span className="nf accent-text">{ICON.check}</span>}
+          </button>
+        ))}
+      </div>
       <h4 className="ap-title">{t("gui.layout")}</h4>
       <div className="layout-pick">
         {layouts.map(([id, icon, name, note]) => (
           <button
             key={id}
             className={`layout-opt${layout === id ? " on" : ""}`}
-            autoFocus={layout === id}
             onClick={() => onLayout(id)}
             onKeyDown={arrowFocus}
           >
@@ -797,29 +820,25 @@ export function AppearanceModal({
       </div>
       <h4 className="ap-title">{t("gui.theme")}</h4>
       <div className="theme-pick">
-        {THEMES.map(({ id, preview: p }) => (
+        {THEMES.map(({ id }) => (
           <button
             key={id}
+            data-theme={id}
             className={`theme-opt${theme === id ? " on" : ""}`}
-            style={{ "--sw-accent": p.accent } as React.CSSProperties}
             title={t(`theme.${id}`)}
             onClick={() => onTheme(id)}
             onKeyDown={arrowFocus}
           >
-            <span className="swatch" style={{ background: p.bg }}>
-              <span className="sw-side" style={{ background: p.side }}>
-                <span className="sw-row" style={{ background: p.accent }} />
-                <span className="sw-row" style={{ background: p.elev }} />
-                <span className="sw-row" style={{ background: p.elev }} />
+            <span className="swatch">
+              <span className="sw-top">
+                <span className="sw-pill" />
+                <span className="sw-pill dim" />
               </span>
-              <span className="sw-main">
-                <span className="sw-bar" style={{ background: p.accent }} />
-                <span className="sw-dots">
-                  {p.dots.map((c) => (
-                    <span key={c} style={{ background: c }} />
-                  ))}
-                </span>
-                <span className="sw-card" style={{ background: p.elev }} />
+              <span className="sw-btn" />
+              <span className="sw-row">
+                <span />
+                <span />
+                <span />
               </span>
             </span>
             <span className="theme-name">
@@ -991,45 +1010,56 @@ export function AboutModal({
   function check() {
     setChecking(true);
     setMsg("");
-    updateCheck()
+    // a busca nunca fica girando para sempre: 20 s e libera o botão
+    const limit = new Promise<never>((_, no) => window.setTimeout(() => no(new Error("timeout")), 20000));
+    Promise.race([updateCheck(), limit])
       .then((s) => {
         // nova versão: o estado (abaixo) mostra o botão de atualizar
         setFound(s);
         if (s.state === "none") setMsg(t("gui.upd_none", { v: s.current }));
         else if (s.state === "error") setMsg(t("gui.upd_error", { e: s.error ?? "" }));
-      }, (e) => setMsg(t("gui.upd_error", { e: String(e) })))
+      }, (e) => setMsg(t("gui.upd_error", { e: String(e instanceof Error ? e.message : e) })))
       .finally(() => setChecking(false));
   }
   // o evento do Rust manda no estado; a resposta da busca cobre o intervalo até ele chegar
   const busy = (x: UpdateStatus | null) => !!x && ["available", "downloading", "ready", "installing"].includes(x.state);
   const s = busy(update) ? update : busy(found) ? found : update;
   const v = s?.version ?? "";
-  const checkBtn = (primary: boolean) => (
-    <button className={`btn${primary ? " primary" : ""}`} autoFocus={primary} disabled={checking} onClick={check}>
-      <span className={`nf${checking ? " spin" : ""}`}>{checking ? ICON.spinner : ICON.refresh}</span>{" "}
-      {checking ? t("gui.upd_checking") : t("gui.upd_check")}
-    </button>
+  const cur = s?.current ?? "";
+  // buscar: botão principal quando não há nada a fazer; discreto (só ícone) ao lado da ação
+  const checkBtn = (primary: boolean) =>
+    primary ? (
+      <button className="btn primary" autoFocus disabled={checking} onClick={check}>
+        <span className={`nf${checking ? " spin" : ""}`}>{checking ? ICON.spinner : ICON.refresh}</span>
+        {checking ? t("gui.upd_checking") : t("gui.upd_check")}
+      </button>
+    ) : (
+      <button className="btn square" disabled={checking} onClick={check} title={t("gui.upd_again")} aria-label={t("gui.upd_again")}>
+        <span className={`nf${checking ? " spin" : ""}`}>{checking ? ICON.spinner : ICON.refresh}</span>
+      </button>
+    );
+  const found2 = (icon: React.ReactNode, hint: React.ReactNode, bad = false) => (
+    <div className={`about-upd${bad ? " bad" : ""}`}>
+      <span className="nf">{icon}</span>
+      <div>
+        <b>{t("gui.upd_new")}</b>
+        <span className="mono">{cur} → {v}</span>
+        {hint && <span>{hint}</span>}
+      </div>
+    </div>
   );
 
   // o que fazer com a nova versão, seguindo o estado ao vivo do atualizador
   let status: React.ReactNode = msg ? <p className="about-result">{msg}</p> : null;
   let action: React.ReactNode = checkBtn(true);
   if (s?.state === "available") {
-    status = (
-      <div className="about-upd">
-        <span className="nf">{ICON.download}</span>
-        <div>
-          <b>{t("gui.upd_found", { v })}</b>
-          <span>{s.error ? t("gui.upd_failed", { e: s.error }) : s.mode === "auto" ? t("gui.upd_hint_auto") : t("gui.upd_hint_manual")}</span>
-        </div>
-      </div>
-    );
+    status = found2(ICON.download, s.error ? t("gui.upd_failed", { e: s.error }) : s.mode === "auto" ? t("gui.upd_hint_auto") : t("gui.upd_hint_manual"), !!s.error);
     action = (
       <>
         {checkBtn(false)}
-        <button className="btn primary" autoFocus onClick={() => void updateDownload()}>
-          <span className="nf">{ICON.download}</span>{" "}
-          {s.error ? t("gui.upd_retry", { v }) : s.mode === "auto" ? t("gui.upd_available", { v }) : t("gui.upd_manual", { v })}
+        <button className="btn primary" autoFocus disabled={checking} onClick={() => void updateDownload()}>
+          <span className="nf">{ICON.download}</span>
+          {s.error ? t("gui.upd_retry_short") : s.mode === "auto" ? t("gui.upd_do") : t("gui.upd_open")}
         </button>
       </>
     );
@@ -1039,24 +1069,18 @@ export function AboutModal({
         <span className="nf spin">{ICON.spinner}</span>
         <div>
           <b>{t("gui.upd_downloading", { p: s.percent })}</b>
+          <span className="mono">{cur} → {v}</span>
           <span className="about-bar"><i style={{ width: `${s.percent}%` }} /></span>
         </div>
       </div>
     );
     action = null;
   } else if (s?.state === "ready") {
-    status = (
-      <div className={`about-upd${s.error ? " bad" : ""}`}>
-        <span className="nf">{ICON.refresh}</span>
-        <div>
-          <b>{t("gui.upd_found", { v })}</b>
-          <span>{s.error ?? (s.needsPassword ? t("gui.upd_hint_ready_pw") : t("gui.upd_hint_ready"))}</span>
-        </div>
-      </div>
-    );
+    status = found2(ICON.refresh, s.error ?? (s.needsPassword ? t("gui.upd_hint_ready_pw") : t("gui.upd_hint_ready")), !!s.error);
     action = (
       <button className="btn primary" autoFocus onClick={onRestart}>
-        <span className="nf">{ICON.refresh}</span> {t("gui.upd_ready", { v })}
+        <span className="nf">{ICON.refresh}</span>
+        {t("gui.upd_restart")}
       </button>
     );
   } else if (s?.state === "installing") {
@@ -1065,6 +1089,7 @@ export function AboutModal({
         <span className="nf spin">{ICON.spinner}</span>
         <div>
           <b>{s.needsPassword ? t("gui.upd_installing_pw") : t("gui.upd_installing")}</b>
+          <span className="mono">{cur} → {v}</span>
         </div>
       </div>
     );
@@ -1076,10 +1101,12 @@ export function AboutModal({
       <div className="about">
         <div className="about-logo nf">{ICON.ssh}</div>
         <div className="about-text">
-          <b>sshdeck</b>
-          <span className="mono">{s ? t("gui.upd_version", { v: s.current }) : ""}</span>
+          <div className="about-head">
+            <b>sshdeck</b>
+            {s && <span className="about-chip">v{s.current}</span>}
+          </div>
           <p>{t("gui.about_desc")}</p>
-          <span className="mono faint">github.com/gabrielwsa/sshdeck</span>
+          <span className="about-repo">github.com/gabrielwsa/sshdeck</span>
         </div>
       </div>
       {status}

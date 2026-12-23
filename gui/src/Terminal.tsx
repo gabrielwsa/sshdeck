@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { sshClose, sshOpen, sshResize, sshWrite } from "./api";
+import { clipRead, clipWrite, sshClose, sshOpen, sshResize, sshWrite } from "./api";
 import { termTheme } from "./theme";
 
 
@@ -85,6 +85,24 @@ export default forwardRef<TermHandle, Props>(function Terminal(
         sshResize(id, xterm.rows, xterm.cols);
       })
       .catch((err) => xterm.write(`\x1b[31m${String(err)}\x1b[0m\r\n`));
+
+    // Ctrl+Shift+C / Ctrl+Shift+V (e Ctrl+Insert / Shift+Insert), como no Konsole e no GNOME Terminal;
+    // Ctrl+C sozinho continua indo para o servidor
+    xterm.attachCustomKeyEventHandler((e) => {
+      const code = e.code;
+      const copy = (e.ctrlKey && e.shiftKey && !e.altKey && code === "KeyC") || (e.ctrlKey && !e.shiftKey && code === "Insert");
+      const paste = (e.ctrlKey && e.shiftKey && !e.altKey && code === "KeyV") || (e.shiftKey && !e.ctrlKey && code === "Insert");
+      if (!copy && !paste) return true;
+      e.preventDefault();
+      if (e.type !== "keydown") return false;
+      if (copy) {
+        const sel = xterm.getSelection();
+        if (sel) void clipWrite(sel).catch(() => {});
+      } else {
+        clipRead().then((text) => text && xterm.paste(text), () => {});
+      }
+      return false;
+    });
 
     const input = xterm.onData((d) => {
       const id = sid.current;

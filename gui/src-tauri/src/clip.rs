@@ -69,6 +69,19 @@ pub fn set_remote_text(text: &str) -> Option<()> {
     Some(())
 }
 
+/// Texto do clipboard para colar no terminal (inclui a senha copiada pelo app: é para isso que ela serve).
+pub fn text() -> Option<String> {
+    SHARED.lock().unwrap().clipboard()?.get_text().ok()
+}
+
+/// Texto selecionado no terminal para o clipboard; pode seguir para o RDP como qualquer texto local.
+pub fn set_text(text: &str) -> Option<()> {
+    let mut shared = SHARED.lock().unwrap();
+    shared.clipboard()?.set_text(text.to_owned()).ok()?;
+    shared.remote = None;
+    Some(())
+}
+
 pub const CLEAR_AFTER: Duration = Duration::from_secs(45);
 
 #[derive(Default)]

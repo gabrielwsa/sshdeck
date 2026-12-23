@@ -3,10 +3,13 @@ import App from "./App";
 import { loadTranslations } from "./i18n";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
-import { applyTheme, loadTheme } from "./theme";
+import "./native";
+import { applyMode, applyTheme, loadMode, loadTheme, watchSystemMode } from "./theme";
 
 // as cores do tema antes do primeiro desenho (sem piscar o tema padrão)
+applyMode(loadMode(), false);
 applyTheme(loadTheme(), false);
+watchSystemMode();
 
 // a fonte embutida precisa estar carregada antes do xterm medir as células
 const fonts = Promise.all([

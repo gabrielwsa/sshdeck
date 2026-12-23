@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { FileProto, Host, TransferView } from "./api";
 import { t } from "./i18n";
 import { TransferMenu } from "./TransferMenu";
@@ -162,7 +162,84 @@ export function accessRows(h: Host): Row[] {
   return rows;
 }
 
-/** O bloco que o sshdeck gera para o host no ~/.ssh/sshdeck.conf (palavras-chave coloridas). */
+const date = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "numeric" });
+
+function memText(kb: number) {
+  return `${(kb / 1024 / 1024).toFixed(1)} GB`;
+}
+
+// Nerd Font (nf-linux-*, nf-fa-*, nf-md-*): todos conferidos na JetBrainsMono Nerd Font embutida
+const G = {
+  chip: "\uf2db",
+  memory: "\u{f035b}",
+  user: "\uf007",
+  globe: "\uf0ac",
+  plug: "\uf1e6",
+  lock: "\uf023",
+  key: "\uf084",
+  domain: "\uf0e8",
+  desktop: "\uf108",
+  checkCircle: "\uf058",
+};
+
+/** Glifo e cor da distribuição, a partir do nome do SO que o sysinfo coletou. */
+export function osLook(os: string): { glyph: string; color: string } {
+  const o = os.toLowerCase();
+  const rules: [RegExp, string, string][] = [
+    [/windows/, "\uf17a", "var(--blue)"],
+    [/mac ?os|darwin|os x/, "\uf179", "var(--muted)"],
+    [/centos/, "\uf304", "var(--purple)"],
+    [/ubuntu/, "\uf31b", "var(--yellow)"],
+    [/debian/, "\uf306", "var(--red)"],
+    [/red ?hat|rhel/, "\uf316", "var(--red)"],
+    [/fedora/, "\uf30a", "var(--blue)"],
+    [/arch/, "\uf303", "var(--cyan)"],
+    [/alpine/, "\uf300", "var(--blue)"],
+    [/suse/, "\uf314", "var(--green)"],
+    [/mint/, "\uf30e", "var(--green)"],
+    [/rocky/, "\uf32b", "var(--green)"],
+    [/alma/, "\uf31d", "var(--cyan)"],
+  ];
+  for (const [re, glyph, color] of rules) if (re.test(o)) return { glyph, color };
+  return { glyph: "\uf31a", color: "var(--muted)" }; // tux: Oracle e qualquer outro Linux
+}
+
+/** A linha de comando equivalente (só o que já está no host; nunca a senha). */
+export function commandLine(h: Host): string {
+  const who = h.user ? `${h.user}@${h.hostname}` : h.hostname;
+  if (h.kind === "ssh") return `ssh ${who} -p ${h.port}`;
+  if (h.kind === "sftp") return `sftp -P ${h.port} ${who}`;
+  const port = (def: number) => (h.port && h.port !== def ? `:${h.port}` : "");
+  if (h.kind === "rdp") return `rdp://${h.hostname}:${h.port || 3389}`;
+  if (h.kind === "smb") return `smb://${h.hostname}${port(445)}`;
+  return `ftp://${h.hostname}${port(21)}`;
+}
+
+/** "copiado" por ~1,2 s depois de copiar; `copyText` devolve false se a cópia falhou. */
+function useCopied(copyText: (text: string) => Promise<boolean>) {
+  const [done, setDone] = useState<string | null>(null);
+  const timer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = async (id: string, text: string) => {
+    if (!(await copyText(text))) return;
+    setDone(id);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setDone(null), 1200);
+  };
+  return [done, copy] as const;
+}
+
+/** Ícone de copiar que vira o de check (os dois ficam empilhados, só troca a opacidade). */
+function CopyGlyph() {
+  return (
+    <span className="cg" aria-hidden>
+      <span className="nf c1">{ICON.copy}</span>
+      <span className="nf c2">{ICON.check}</span>
+    </span>
+  );
+}
+
+/** Bloco que o sshdeck gera para o host no ~/.ssh/sshdeck.conf (palavras-chave coloridas). */
 function SshConfig({ h }: { h: Host }) {
   const lines: [string, string, boolean][] = [["Host", h.alias, false], ["HostName", h.hostname, true]];
   if (h.user) lines.push(["User", h.user, true]);
@@ -180,58 +257,79 @@ function SshConfig({ h }: { h: Host }) {
   );
 }
 
-function Card({ icon, title, extra, children }: { icon: string; title: string; extra?: ReactNode; children: ReactNode }) {
+function Card({ icon, label, children, i }: { icon: string; label: string; children: ReactNode; i: number }) {
   return (
-    <section className="card">
-      <div className="card-label">
+    <section className="icard" style={{ "--i": i } as CSSProperties}>
+      <div className="ic-h">
         <span className="nf">{icon}</span>
-        {title}
-        {extra}
+        {label}
       </div>
       {children}
     </section>
   );
 }
 
-function memText(kb: number) {
-  return `${(kb / 1024 / 1024).toFixed(1)} GB`;
-}
-
-export function ServerCard({ h, collecting, onCollect }: { h: Host; collecting: boolean; onCollect: () => void }) {
-  const i = h.sysinfo;
+function ServerCard({
+  h,
+  collecting,
+  onCollect,
+  i,
+}: {
+  h: Host;
+  collecting?: boolean;
+  onCollect: () => void;
+  i: number;
+}) {
+  const info = h.sysinfo;
+  const look = info ? osLook(info.os) : null;
   return (
-    <Card
-      icon={ICON.server}
-      title={t("gui.server")}
-      extra={
-        i && (
-          <button className="icon-btn tiny" title={`${t("gui.collect")} (Shift+U)`} disabled={collecting} onClick={onCollect}>
-            <span className={collecting ? "spin" : ""}>{collecting ? ICON.spinner : ICON.refresh}</span>
-          </button>
-        )
-      }
-    >
-      {i ? (
+    <Card icon={ICON.server} label={t("gui.server")} i={i}>
+      {info && look ? (
         <>
-          <div className="srv-os">{i.os || "-"}</div>
-          <div className="srv-sub mono">{[i.hostname, kernelText(i)].filter(Boolean).join(" · ")}</div>
-          <div className="stat">
-            <span>{t("cap.cpu")}</span>
-            <b>{i.cpus != null ? t("cap.cores", { n: i.cpus }) : "-"}</b>
+          <div className="srv">
+            <span className="os-badge" style={{ "--dc": look.color } as CSSProperties}>
+              {look.glyph}
+            </span>
+            <div className="srv-t">
+              <div className="os-name">{info.os || "-"}</div>
+              <div className="os-sub">{[info.hostname, kernelText(info)].filter(Boolean).join(" · ")}</div>
+            </div>
           </div>
-          <div className="stat">
-            <span>{t("cap.memory")}</span>
-            <b>{i.mem_kb != null ? memText(i.mem_kb) : "-"}</b>
+          <div className="chips">
+            {info.cpus != null && (
+              <span className="chip">
+                <span className="nf">{G.chip}</span>
+                {t("cap.cores", { n: info.cpus })}
+              </span>
+            )}
+            {info.mem_kb != null && (
+              <span className="chip">
+                <span className="nf">{G.memory}</span>
+                {memText(info.mem_kb)}
+              </span>
+            )}
           </div>
-          <div className="srv-when mono">
-            {t("info.collected")} {shortDatetime(i.collected)}
+          <div className="ic-f">
+            <span>
+              {t("info.collected")} {shortDatetime(info.collected)}
+            </span>
+            <button
+              className="icon-btn tiny"
+              title={`${t("cap.collect")} (U)`}
+              aria-label={t("cap.collect")}
+              disabled={collecting}
+              onClick={onCollect}
+            >
+              <span className={`nf${collecting ? " spin" : ""}`}>{collecting ? ICON.spinner : ICON.refresh}</span>
+            </button>
           </div>
         </>
       ) : (
-        <div className="empty-section">
-          {collecting ? t("gui.collecting") : t("gui.not_collected")}
+        <div className="srv-empty">
+          <span className="os-badge ghost">{collecting ? <span className="nf spin">{ICON.spinner}</span> : ICON.server}</span>
+          <p>{collecting ? t("gui.collecting") : t("gui.not_collected")}</p>
           {!collecting && (
-            <button className="btn small" title="Shift+U" onClick={onCollect}>
+            <button className="btn small" title="U" onClick={onCollect}>
               <span className="nf">{ICON.refresh}</span> {t("gui.collect_yes")}
             </button>
           )}
@@ -241,21 +339,205 @@ export function ServerCard({ h, collecting, onCollect }: { h: Host; collecting: 
   );
 }
 
-function Timeline({ rows }: { rows: [string, string, string | null][] }) {
+function AccessCard({
+  h,
+  i,
+  copied,
+  onCopy,
+}: {
+  h: Host;
+  i: number;
+  copied: string | null;
+  onCopy: (id: string, text: string) => void;
+}) {
+  const [cfgOpen, setCfgOpen] = useState(false);
+  const rows: { id: string; icon: string; label: string; value: string; faint?: boolean; copy?: boolean }[] = [
+    { id: "user", icon: G.user, label: t("info.user"), value: h.user || "-", copy: !!h.user, faint: !h.user },
+    { id: "host", icon: G.globe, label: t("info.host"), value: h.hostname, copy: true },
+    { id: "port", icon: G.plug, label: t("info.port"), value: String(h.port), copy: true },
+  ];
+  if (h.kind === "ssh" || h.kind === "sftp")
+    rows.push({
+      id: "key",
+      icon: G.key,
+      label: t("info.key"),
+      value: h.identityFile || t("info.key_default"),
+      copy: !!h.identityFile,
+      faint: !h.identityFile,
+    });
+  if ((h.kind === "rdp" || h.kind === "smb") && h.domain)
+    rows.push({ id: "domain", icon: G.domain, label: t("field.domain"), value: h.domain, copy: true });
+  if (h.kind === "rdp") {
+    rows.push({
+      id: "res",
+      icon: G.desktop,
+      label: t("info.resolution"),
+      value: h.resolution || t("gui.res_default"),
+      copy: !!h.resolution,
+      faint: !h.resolution,
+    });
+    if (h.gateway) rows.push({ id: "gw", icon: G.plug, label: t("field.gateway"), value: h.gateway, copy: true });
+  }
+  const hasCfg = h.kind === "ssh" || h.kind === "sftp";
   return (
-    <div className="timeline">
-      {rows.map(([icon, label, when]) => (
-        <div key={label}>
-          <span className="nf">{icon}</span>
-          {label}
-          <em>{when ?? t("info.never")}</em>
+    <Card icon={G.user} label={t("gui.access")} i={i}>
+      <div className="arows">
+        {rows.map((r) => {
+          const body = (
+            <>
+              <span className="nf ar-i">{r.icon}</span>
+              <span className="ar-k">{r.label}</span>
+              <span className={`ar-v${r.faint ? " faint" : ""}`}>{r.value}</span>
+            </>
+          );
+          return r.copy ? (
+            <button
+              key={r.id}
+              className={`arow${copied === r.id ? " done" : ""}`}
+              title={t("gui.click_copy")}
+              onClick={() => onCopy(r.id, r.value)}
+            >
+              {body}
+              <span className="ar-c">
+                <span className="ar-t">{t("gui.copied_short")}</span>
+                <CopyGlyph />
+              </span>
+            </button>
+          ) : (
+            <div key={r.id} className="arow static">
+              {body}
+              <span className="ar-c" />
+            </div>
+          );
+        })}
+        <div className="arow static">
+          <span className="nf ar-i">{G.lock}</span>
+          <span className="ar-k">{t("info.password")}</span>
+          <span className="ar-v">
+            {h.hasPassword ? (
+              <span className="chip ok">
+                <span className="nf">{G.checkCircle}</span>
+                {t("gui.password_saved")}
+              </span>
+            ) : (
+              <span className="faint">{t("gui.no_password")}</span>
+            )}
+          </span>
+          <span className="ar-c" />
         </div>
-      ))}
-    </div>
+      </div>
+      {hasCfg && (
+        <>
+          <button className={`cfg-toggle${cfgOpen ? " open" : ""}`} aria-expanded={cfgOpen} onClick={() => setCfgOpen((o) => !o)}>
+            <span className="nf">{ICON.chevronRight}</span>
+            {t("gui.ssh_config")}
+          </button>
+          <div className={`collapse${cfgOpen ? " open" : ""}`} aria-hidden={!cfgOpen}>
+            <div>
+              <SshConfig h={h} />
+            </div>
+          </div>
+        </>
+      )}
+    </Card>
   );
 }
 
-const date = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "numeric" });
+/** Notas editáveis no lugar: clique abre o campo; Ctrl+Enter ou sair do campo salva; Esc cancela. */
+function NotesCard({ h, i, onSave }: { h: Host; i: number; onSave: (notes: string) => Promise<boolean> }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const skipBlur = useRef(false);
+
+  const fit = () => {
+    const a = area.current;
+    if (!a) return;
+    a.style.height = "auto";
+    a.style.height = `${Math.min(a.scrollHeight, 320)}px`;
+  };
+  useEffect(() => {
+    if (!editing) return;
+    const a = area.current;
+    if (a) {
+      a.focus();
+      a.setSelectionRange(a.value.length, a.value.length);
+    }
+    fit();
+  }, [editing]);
+
+  const open = () => {
+    skipBlur.current = false;
+    setDraft(h.notes);
+    setEditing(true);
+  };
+  const cancel = () => {
+    skipBlur.current = true;
+    setEditing(false);
+  };
+  async function save() {
+    if (skipBlur.current || saving) return;
+    skipBlur.current = true;
+    if (draft.trim() === h.notes.trim()) return setEditing(false);
+    setSaving(true);
+    const ok = await onSave(draft.trim());
+    setSaving(false);
+    if (ok) setEditing(false);
+    else skipBlur.current = false;
+  }
+  const meta = [
+    h.lastUsed ? `${t("act.last_used").toLowerCase()} ${agoShort(h.lastUsed)}` : "",
+    h.updated ? `${t("act.updated").toLowerCase()} ${date(h.updated)}` : "",
+    h.created ? `${t("act.created").toLowerCase()} ${date(h.created)}` : "",
+  ].filter(Boolean);
+  return (
+    <Card icon={ICON.note} label={t("field.notes")} i={i}>
+      {editing ? (
+        <>
+          <textarea
+            ref={area}
+            className="notes-edit"
+            value={draft}
+            placeholder={t("notes.placeholder")}
+            disabled={saving}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              fit();
+            }}
+            onBlur={save}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                cancel();
+              } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                void save();
+              }
+            }}
+          />
+          <div className="notes-hint">{t("notes.hint")}</div>
+        </>
+      ) : (
+        <div
+          className={`notes-view${h.notes ? "" : " empty"}`}
+          role="button"
+          tabIndex={0}
+          title={t("notes.edit")}
+          onClick={open}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") open();
+          }}
+        >
+          {h.notes || t("gui.no_notes")}
+          <span className="nf nv-e">{ICON.edit}</span>
+        </div>
+      )}
+      {meta.length > 0 && <div className="ic-f meta">{meta.join(" · ")}</div>}
+    </Card>
+  );
+}
 
 export function HostDetail({
   h,
@@ -267,6 +549,8 @@ export function HostDetail({
   onEdit,
   onDelete,
   onDisconnect,
+  onCopyText,
+  onSaveNotes,
 }: {
   h: Host;
   ctx: CapCtx;
@@ -277,116 +561,93 @@ export function HostDetail({
   onEdit: () => void;
   onDelete: () => void;
   onDisconnect: () => void;
+  onCopyText: (text: string) => Promise<boolean>;
+  onSaveNotes: (notes: string) => Promise<boolean>;
 }) {
+  const [copied, copy] = useCopied(onCopyText);
   const caps = capabilities(h, ctx);
   const ssh = h.kind === "ssh";
   const connection = ctx.connection;
-  const capCard = (c: Cap, onClick: () => void, on = false) => (
+  const cmd = commandLine(h);
+  const btn = (c: Cap, onClick: () => void, on = false) => (
     <button
       key={c.id}
-      className={`cap${c.primary ? " main" : ""}${on ? " on" : ""}`}
-      style={{ "--c": c.color } as React.CSSProperties}
+      className={`abtn${c.primary ? " pri" : ""}${on ? " on" : ""}`}
       disabled={c.disabled}
-      title={c.key ? `${c.title} (${c.key})` : c.title}
+      title={c.id === "connect" && connection !== undefined ? c.desc : c.key ? `${c.desc} (${c.key})` : c.desc}
       onClick={onClick}
     >
-      <span className="ci">
-        <span className={c.busy && c.id === "collect" ? "spin" : ""}>{c.icon}</span>
-      </span>
-      <b>{c.title}</b>
-      <span className="cd">{c.desc}</span>
+      <span className={`ai${c.busy && c.id === "collect" ? " spin" : ""}`}>{c.icon}</span>
+      <span className="al">{c.title}</span>
+      {c.id === "rsync" && c.busy && <span className="faint">{c.desc}</span>}
       {c.key && <kbd>{c.key}</kbd>}
     </button>
   );
-  const activity: [string, string, string | null][] = [];
-  if (connection !== undefined && ctx.since !== undefined)
-    activity.push([KIND_ICON[h.kind], t("act.session_open"), elapsed(ctx.since)]);
-  activity.push([ICON.signIn, t("act.last_used"), h.lastUsed ? agoShort(h.lastUsed) : null]);
-  if (h.sysinfo) activity.push([ICON.refresh, t("act.collected"), shortDatetime(h.sysinfo.collected)]);
-  if (h.updated) activity.push([ICON.edit, t("act.updated"), date(h.updated)]);
-  if (h.created) activity.push([ICON.plus, t("act.created"), date(h.created)]);
   return (
-    <div className="detail">
-      <div className="detail-grid">
-        <div className="detail-main">
-          <div className={`hero k-${h.kind}`}>
-            <span className="hero-av">{KIND_ICON[h.kind]}</span>
-            <div className="hero-text">
-              <h1>
-                <span className="hero-name">{h.alias}</span>
-                <span className="pill">{KIND_LABEL[h.kind]}</span>
-              </h1>
-              <div className="sub">
-                <span className="mono">
-                  {h.user ? `${h.user}@` : ""}
-                  {h.hostname}:{h.port}
-                </span>
-                {connection === true && (
-                  <span className="online">
-                    <span className="dot" />
-                    {t("cap.online")}
-                  </span>
-                )}
-                {connection === false && (
-                  <span className="online wait">
-                    <span className="dot" />
-                    {t("info.connecting")}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="hero-actions">
-              {connection !== undefined && (
-                <button className="btn ghost" title={`${t("gui.disconnect")} (x)`} onClick={onDisconnect}>
-                  <span className="nf">{ICON.power}</span> {t("gui.disconnect")}
-                </button>
-              )}
-              <button className="btn ghost" title={`${t("gui.edit")} (e)`} onClick={onEdit}>
-                <span className="nf">{ICON.edit}</span> {t("gui.edit")}
-              </button>
-              <button className="btn wine square" title={`${t("gui.delete")} (d)`} onClick={onDelete}>
-                <span className="nf">{ICON.trash}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="caps">
-            {caps.map((c) =>
-              c.id === "files" ? (
-                <TransferMenu
-                  key={c.id}
-                  alias={h.alias}
-                  open={xferMenu}
-                  onClose={() => onXferMenu(false)}
-                  onPick={onPickFiles}
-                  trigger={capCard(c, () => onXferMenu(!xferMenu), xferMenu)}
-                />
-              ) : (
-                capCard(c, () => onCap(c.id))
-              ),
-            )}
-          </div>
-
-          <div className="cards">
-            <Card icon={ICON.key} title={t("gui.access")}>
-              <KV rows={accessRows(h)} />
-            </Card>
-            {(ssh || h.kind === "sftp") && (
-              <Card icon={ICON.code} title={t("gui.ssh_config")} extra={<span className="card-note mono">~/.ssh/sshdeck.conf</span>}>
-                <SshConfig h={h} />
-              </Card>
-            )}
-          </div>
+    <div className={`detail k-${h.kind}`}>
+      <div className="doc" key={h.alias}>
+        <div className="d-kind">
+          {KIND_LABEL[h.kind]}
+          {connection === true && (
+            <span className="d-live">
+              {ctx.since !== undefined ? t("gui.connected_for", { t: elapsed(ctx.since) }) : t("cap.online")}
+            </span>
+          )}
+          {connection === false && <span className="d-live wait">{t("info.connecting")}</span>}
+          {connection !== undefined && (
+            <button
+              className="d-off"
+              title={`${t("gui.disconnect")} (x)`}
+              aria-label={`${t("gui.disconnect")} (x)`}
+              onClick={onDisconnect}
+            >
+              <span className="nf">{ICON.power}</span>
+              <kbd>x</kbd>
+            </button>
+          )}
+        </div>
+        <h1>{h.alias}</h1>
+        <div className="d-cmd">
+          <span className="p">$</span>
+          <code>{cmd}</code>
+          <button className={`cp${copied === "cmd" ? " done" : ""}`} title={t("gui.copy_cmd")} onClick={() => copy("cmd", cmd)}>
+            <CopyGlyph />
+            <span className="cp-l">
+              <span className="l1">{t("gui.copy_cmd")}</span>
+              <span className="l2">{t("gui.copied_short")}</span>
+            </span>
+          </button>
         </div>
 
-        <div className="detail-aside">
-          {ssh && <ServerCard h={h} collecting={!!ctx.collecting} onCollect={() => onCap("collect")} />}
-          <Card icon={ICON.clock} title={t("gui.activity")}>
-            <Timeline rows={activity} />
-          </Card>
-          <Card icon={ICON.note} title={t("field.notes")}>
-            {h.notes ? <div className="notes">{h.notes}</div> : <div className="faint">{t("gui.no_notes")}</div>}
-          </Card>
+        <div className="d-acts">
+          {caps.map((c) =>
+            c.id === "files" ? (
+              <TransferMenu
+                key={c.id}
+                alias={h.alias}
+                open={xferMenu}
+                onClose={() => onXferMenu(false)}
+                onPick={onPickFiles}
+                trigger={btn(c, () => onXferMenu(!xferMenu), xferMenu)}
+              />
+            ) : (
+              btn(c, () => onCap(c.id))
+            ),
+          )}
+          <button className="abtn" title={`${t("gui.edit")} (e)`} onClick={onEdit}>
+            <span className="ai">{ICON.edit}</span>
+            <span className="al">{t("gui.edit")}</span>
+            <kbd>e</kbd>
+          </button>
+          <button className="abtn trash" title={`${t("gui.delete")} (d)`} aria-label={t("gui.delete")} onClick={onDelete}>
+            <span className="ai">{ICON.trash}</span>
+          </button>
+        </div>
+
+        <div className="d-cols">
+          {ssh && <ServerCard h={h} i={0} collecting={ctx.collecting} onCollect={() => onCap("collect")} />}
+          <AccessCard h={h} i={ssh ? 1 : 0} copied={copied} onCopy={copy} />
+          <NotesCard key={h.alias} h={h} i={ssh ? 2 : 1} onSave={onSaveNotes} />
         </div>
       </div>
     </div>

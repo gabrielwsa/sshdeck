@@ -3,37 +3,33 @@
 
 export type ThemeId = "graphite" | "ocean" | "purple" | "forest" | "wine";
 export type HostLayout = "groups" | "flat";
+/** Preferência de modo: claro, escuro ou o do sistema (prefers-color-scheme). */
+export type ModePref = "light" | "dark" | "system";
+export type Mode = "light" | "dark";
 
-/** Temas na ordem do seletor; `preview` são as cores da amostra (lateral, fundo, destaque, tipos). */
-export const THEMES: { id: ThemeId; preview: { side: string; bg: string; elev: string; accent: string; dots: string[] } }[] = [
-  {
-    id: "graphite",
-    preview: { side: "#17181a", bg: "#1e1f22", elev: "#2a2c31", accent: "#1abc9c", dots: ["#3ecf6e", "#4aa8e8", "#e5b44a", "#b48ef0"] },
-  },
-  {
-    id: "ocean",
-    preview: { side: "#0a1322", bg: "#0f1b2e", elev: "#182841", accent: "#22c7e8", dots: ["#3ddc97", "#5b9cff", "#f2c14e", "#b69cff"] },
-  },
-  {
-    id: "purple",
-    preview: { side: "#1f2029", bg: "#282a36", elev: "#353849", accent: "#bd93f9", dots: ["#50fa7b", "#8be9fd", "#f1fa8c", "#ff79c6"] },
-  },
-  {
-    id: "forest",
-    preview: { side: "#111a14", bg: "#17221b", elev: "#22312a", accent: "#a6d94c", dots: ["#5fd38d", "#5cb8e6", "#f0b43c", "#c79bf2"] },
-  },
-  {
-    id: "wine",
-    preview: { side: "#1b0e13", bg: "#241319", elev: "#331c25", accent: "#f2839f", dots: ["#7bd88f", "#7fb4f0", "#e9c35b", "#c9a0f5"] },
-  },
+/** Cores de destaque na ordem do seletor; as cores em si ficam no styles.css (uma por modo).
+ *  `graphite` é o verde-azulado padrão (o id antigo fica para não perder a escolha salva). */
+export const THEMES: { id: ThemeId }[] = [
+  { id: "graphite" },
+  { id: "ocean" },
+  { id: "purple" },
+  { id: "forest" },
+  { id: "wine" },
 ];
+export const MODES: ModePref[] = ["light", "dark", "system"];
 
 const THEME_KEY = "sshdeck.theme";
 const LAYOUT_KEY = "sshdeck.layout";
+const MODE_KEY = "sshdeck.mode";
 
 export function loadTheme(): ThemeId {
   const saved = localStorage.getItem(THEME_KEY);
   return THEMES.some((x) => x.id === saved) ? (saved as ThemeId) : "graphite";
+}
+
+export function loadMode(): ModePref {
+  const saved = localStorage.getItem(MODE_KEY);
+  return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
 }
 
 export function loadLayout(): HostLayout {
@@ -44,42 +40,71 @@ export function saveLayout(layout: HostLayout) {
   localStorage.setItem(LAYOUT_KEY, layout);
 }
 
+const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)");
+export const resolveMode = (pref: ModePref): Mode =>
+  pref === "system" ? (systemDark().matches ? "dark" : "light") : pref;
+
+/** Liga por 300 ms a classe que faz as cores (só elas) transitarem na troca de tema/modo. */
+let fadeTimer = 0;
+function crossfade() {
+  const root = document.documentElement;
+  root.classList.add("theming");
+  window.clearTimeout(fadeTimer);
+  fadeTimer = window.setTimeout(() => root.classList.remove("theming"), 300);
+}
+
 /** Troca as cores da janela; o terminal escuta o evento para trocar as dele. */
 export function applyTheme(id: ThemeId, save = true) {
+  crossfade();
   document.documentElement.dataset.theme = id;
   if (save) localStorage.setItem(THEME_KEY, id);
   window.dispatchEvent(new Event("sshdeck-theme"));
 }
 
+/** Claro/escuro (ou o do sistema): vale na hora, via data-mode no <html>. */
+export function applyMode(pref: ModePref, save = true) {
+  crossfade();
+  document.documentElement.dataset.mode = resolveMode(pref);
+  if (save) localStorage.setItem(MODE_KEY, pref);
+  window.dispatchEvent(new Event("sshdeck-theme"));
+}
+
+/** Com "Sistema", acompanha a troca do tema do sistema operacional. */
+export function watchSystemMode() {
+  systemDark().addEventListener("change", () => {
+    if (loadMode() === "system") applyMode("system", false);
+  });
+}
+
 const cssVar = (name: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** Cores do xterm para o tema atual: fundo/texto/cursor do tema, ANSI do esquema Breeze. */
+/** Cores do xterm para o tema atual: fundo/texto/cursor do tema; ANSI Breeze no escuro e uma
+ *  versão mais escura (legível no papel) no claro. */
 export function termTheme() {
-  const bg = cssVar("--bg") || "#1e1f22";
-  const fg = cssVar("--term-fg") || "#fcfcfc";
+  const light = document.documentElement.dataset.mode === "light";
+  const bg = cssVar("--bg") || "#17181b";
+  const fg = cssVar("--term-fg") || "#e8e6e1";
   const accent = cssVar("--accent") || "#1abc9c";
+  const ansi = light
+    ? {
+        black: "#1d2026", red: "#b3362f", green: "#2f7d5b", yellow: "#8a6212", blue: "#3b63b8",
+        magenta: "#8e44ad", cyan: "#0f766e", white: "#8d9099",
+        brightBlack: "#6b6f78", brightRed: "#d0453c", brightGreen: "#3a9468", brightYellow: "#a8741a",
+        brightBlue: "#4a73cc", brightMagenta: "#a259c4", brightCyan: "#14958a", brightWhite: "#1d2026",
+      }
+    : {
+        black: cssVar("--bg-hover") || "#2b2d31", red: "#ed1515", green: "#11d116", yellow: "#f67400",
+        blue: "#1d99f3", magenta: "#9b59b6", cyan: "#1abc9c", white: "#fcfcfc",
+        brightBlack: "#7f8c8d", brightRed: "#c0392b", brightGreen: "#1cdc9a", brightYellow: "#fdbc4b",
+        brightBlue: "#3daee9", brightMagenta: "#8e44ad", brightCyan: "#16a085", brightWhite: "#ffffff",
+      };
   return {
     background: bg,
     foreground: fg,
     cursor: accent,
     cursorAccent: bg,
-    selectionBackground: `${accent}55`,
-    black: cssVar("--bg-hover") || "#2b2d31",
-    red: "#ed1515",
-    green: "#11d116",
-    yellow: "#f67400",
-    blue: "#1d99f3",
-    magenta: "#9b59b6",
-    cyan: "#1abc9c",
-    white: "#fcfcfc",
-    brightBlack: "#7f8c8d",
-    brightRed: "#c0392b",
-    brightGreen: "#1cdc9a",
-    brightYellow: "#fdbc4b",
-    brightBlue: "#3daee9",
-    brightMagenta: "#8e44ad",
-    brightCyan: "#16a085",
-    brightWhite: "#ffffff",
+    selectionBackground: `${accent}${light ? "33" : "55"}`,
+    ...ansi,
   };
 }

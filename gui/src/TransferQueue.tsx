@@ -21,7 +21,7 @@ export type QueueItem = {
   jobId?: number;
 };
 
-/** Painel de baixo com as transferências (rail "Transferências", tecla t). */
+/** Painel de baixo com as transferências (barra de baixo, tecla t). */
 export function TransferQueue({
   items,
   onCancel,

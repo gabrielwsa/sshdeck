@@ -967,6 +967,26 @@ gui.upd_failed:
   pt: "O download falhou: %{e}. Clique para tentar de novo."
   en: "The download failed: %{e}. Click to try again."
   es: "La descarga falló: %{e}. Haz clic para intentar de nuevo."
+gui.upd_new:
+  pt: "Nova versão disponível"
+  en: "New version available"
+  es: "Nueva versión disponible"
+gui.upd_do:
+  pt: "Baixar e atualizar"
+  en: "Download and update"
+  es: "Descargar y actualizar"
+gui.upd_open:
+  pt: "Abrir download"
+  en: "Open download"
+  es: "Abrir descarga"
+gui.upd_again:
+  pt: "Buscar de novo"
+  en: "Check again"
+  es: "Buscar de nuevo"
+gui.upd_retry_short:
+  pt: "Tentar de novo"
+  en: "Try again"
+  es: "Reintentar"
 gui.upd_check:
   pt: "Buscar atualizações"
   en: "Check for updates"
@@ -1309,33 +1329,33 @@ gui.layout:
   en: "Host list"
   es: "Lista de hosts"
 gui.layout_groups:
-  pt: "Pastas por tipo"
-  en: "Folders by type"
-  es: "Carpetas por tipo"
+  pt: "Grupos por tipo"
+  en: "Groups by type"
+  es: "Grupos por tipo"
 gui.layout_groups_note:
-  pt: "SSH, RDP, SFTP, FTP e SMB em pastas que abrem e fecham (←/→)"
-  en: "SSH, RDP, SFTP, FTP and SMB in folders you can collapse (←/→)"
-  es: "SSH, RDP, SFTP, FTP y SMB en carpetas que se abren y cierran (←/→)"
+  pt: "SSH, RDP, SFTP, FTP e SMB com título e contagem; clique ou ←/→ recolhe"
+  en: "SSH, RDP, SFTP, FTP and SMB with a heading and count; click or ←/→ collapses"
+  es: "SSH, RDP, SFTP, FTP y SMB con título y contador; clic o ←/→ recoge"
 gui.layout_flat:
   pt: "Lista simples"
   en: "Simple list"
   es: "Lista simple"
 gui.layout_flat_note:
-  pt: "Todos os hosts numa lista só, sem pastas"
-  en: "All hosts in a single list, no folders"
-  es: "Todos los hosts en una sola lista, sin carpetas"
+  pt: "Todos os hosts numa lista só, sem títulos"
+  en: "All hosts in a single list, no headings"
+  es: "Todos los hosts en una sola lista, sin títulos"
 gui.theme:
-  pt: "Cores"
-  en: "Colors"
-  es: "Colores"
+  pt: "Cor de destaque"
+  en: "Accent color"
+  es: "Color de acento"
 gui.done:
   pt: "Pronto"
   en: "Done"
   es: "Listo"
 theme.graphite:
-  pt: "Grafite"
-  en: "Graphite"
-  es: "Grafito"
+  pt: "Petróleo"
+  en: "Teal"
+  es: "Petróleo"
 theme.ocean:
   pt: "Oceano"
   en: "Ocean"
@@ -1353,9 +1373,9 @@ theme.wine:
   en: "Wine"
   es: "Vino"
 help.appearance:
-  pt: "aparência: cores e jeito da lista"
-  en: "appearance: colors and list layout"
-  es: "apariencia: colores y forma de la lista"
+  pt: "aparência: modo claro/escuro, cor e lista"
+  en: "appearance: light/dark mode, color and list"
+  es: "apariencia: modo claro/oscuro, color y lista"
 
 # --- redesenho B (rail, lista com filtros, cards, paleta Ctrl+K, fila) ---
 ago.min:
@@ -1478,42 +1498,14 @@ rail.hosts:
   pt: "Hosts"
   en: "Hosts"
   es: "Hosts"
-rail.sessions:
-  pt: "Sessões"
-  en: "Sessions"
-  es: "Sesiones"
-chip.all:
-  pt: "Todos"
-  en: "All"
-  es: "Todos"
-chip.files:
-  pt: "Arq."
-  en: "Files"
-  es: "Arch."
-chip.files_tip:
-  pt: "Só os de arquivos: SFTP, FTP e SMB"
-  en: "File hosts only: SFTP, FTP and SMB"
-  es: "Solo los de archivos: SFTP, FTP y SMB"
-list.open_now:
-  pt: "Abertos agora"
-  en: "Open now"
-  es: "Abiertos ahora"
-list.others:
-  pt: "Outros"
-  en: "Others"
-  es: "Otros"
 gui.search_short:
   pt: "Buscar"
   en: "Search"
   es: "Buscar"
 top.cmd:
-  pt: "Ir para host ou ação…"
-  en: "Go to host or action…"
-  es: "Ir a host o acción…"
-tabs.new:
-  pt: "Abrir host ou ação"
-  en: "Open host or action"
-  es: "Abrir host o acción"
+  pt: "Buscar host ou ação"
+  en: "Search host or action"
+  es: "Buscar host o acción"
 pal.hosts:
   pt: "Hosts"
   en: "Hosts"
@@ -1547,9 +1539,9 @@ pal.select:
   en: "just select the host"
   es: "solo seleccionar el host"
 pal.theme:
-  pt: "Tema e lista de hosts"
-  en: "Theme and host list"
-  es: "Tema y lista de hosts"
+  pt: "Aparência: modo, cor e lista de hosts"
+  en: "Appearance: mode, color and host list"
+  es: "Apariencia: modo, color y lista de hosts"
 queue.active:
   pt: "%{n} ativa(s)"
   en: "%{n} active"
@@ -1586,6 +1578,10 @@ files.filter_short:
   pt: "Filtrar"
   en: "Filter"
   es: "Filtrar"
+help.copy_paste:
+  pt: "Copiar a seleção / colar do PC"
+  en: "Copy selection / paste from the PC"
+  es: "Copiar la selección / pegar del PC"
 help.ctrlk:
   pt: "Paleta de comandos: hosts e ações"
   en: "Command palette: hosts and actions"
@@ -1610,3 +1606,47 @@ cap.copy_d_other:
   pt: "Área de transferência; limpa em 45 s"
   en: "Clipboard; cleared in 45 s"
   es: "Portapapeles; se borra en 45 s"
+gui.copy_cmd:
+  pt: "copiar"
+  en: "copy"
+  es: "copiar"
+gui.copied_short:
+  pt: "copiado"
+  en: "copied"
+  es: "copiado"
+gui.click_copy:
+  pt: "Clique para copiar"
+  en: "Click to copy"
+  es: "Clic para copiar"
+notes.placeholder:
+  pt: "Escreva uma nota…"
+  en: "Write a note…"
+  es: "Escribe una nota…"
+notes.hint:
+  pt: "Ctrl+Enter salva · Esc cancela"
+  en: "Ctrl+Enter saves · Esc cancels"
+  es: "Ctrl+Enter guarda · Esc cancela"
+notes.edit:
+  pt: "Clique para editar"
+  en: "Click to edit"
+  es: "Clic para editar"
+gui.mode:
+  pt: "Modo"
+  en: "Mode"
+  es: "Modo"
+mode.light:
+  pt: "Claro"
+  en: "Light"
+  es: "Claro"
+mode.dark:
+  pt: "Escuro"
+  en: "Dark"
+  es: "Oscuro"
+mode.system:
+  pt: "Sistema"
+  en: "System"
+  es: "Sistema"
+list.filter:
+  pt: "Filtrar"
+  en: "Filter"
+  es: "Filtrar"

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  clipWrite,
+  hostGet,
+  hostSave,
   copyPassword,
   filesCancel,
   hostDelete,
@@ -42,7 +45,17 @@ import RdpTab, { type RdpEvent, type RdpHandle } from "./RdpTab";
 import { UpdatePill, useUpdate } from "./Update";
 import FilesTab, { fmtSize, type Job } from "./FilesTab";
 import type { FileProto } from "./api";
-import { applyTheme, loadLayout, loadTheme, saveLayout, type HostLayout, type ThemeId } from "./theme";
+import {
+  applyMode,
+  applyTheme,
+  loadLayout,
+  loadMode,
+  loadTheme,
+  saveLayout,
+  type HostLayout,
+  type ModePref,
+  type ThemeId,
+} from "./theme";
 import { HostDetail, KV, KindBadge, accessRows, capabilities, type CapId, type Row } from "./HostDetail";
 import { TransferQueue, type QueueItem } from "./TransferQueue";
 import {
@@ -60,7 +73,7 @@ import {
 } from "./ui";
 
 /** Largura da coluna de hosts (px): padrão e limites do arraste. */
-const SIDE_DEFAULT = 268;
+const SIDE_DEFAULT = 290;
 const SIDE_MIN = 220;
 const SIDE_MAX = 520;
 const TOAST_MS = 5000;
@@ -68,14 +81,8 @@ const TOAST_ERROR_MS = 5000;
 const TOAST_MAX = 3;
 /** grupos (tipos) recolhidos na lista de hosts */
 const COLLAPSED_KEY = "sshdeck.groups.collapsed";
-/** filtro rápido da lista (Todos / SSH / RDP / Arquivos) */
-const CHIP_KEY = "sshdeck.hosts.chip";
-type Chip = "all" | "ssh" | "rdp" | "files";
-const CHIPS: Chip[] = ["all", "ssh", "rdp", "files"];
-const chipMatch = (c: Chip, k: HostKind) =>
-  c === "all" || (c === "files" ? fileProto(k) !== null : k === c);
 let toastSeq = 0;
-type Toast = { id: number; msg: string; at: number; error: boolean };
+type Toast = { id: number; msg: string; at: number; error: boolean; out?: boolean };
 
 export default function App() {
   const [state, setState] = useState<VaultState | null>(null);
@@ -144,10 +151,6 @@ const tail = (path: string) => path.split("/").filter(Boolean).slice(-2).join("/
 function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => void }) {
   const [selected, setSelected] = useState<string | null>(hosts[0]?.alias ?? null);
   const [query, setQuery] = useState("");
-  const [chip, setChipState] = useState<Chip>(() => {
-    const saved = localStorage.getItem(CHIP_KEY) as Chip | null;
-    return saved && CHIPS.includes(saved) ? saved : "all";
-  });
   const [collapsed, setCollapsed] = useState<Set<HostKind>>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
@@ -159,6 +162,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   /** lista de hosts em pastas por tipo ou simples (como antes das pastas) */
   const [layout, setLayout] = useState<HostLayout>(loadLayout);
   const [theme, setTheme] = useState<ThemeId>(loadTheme);
+  const [mode, setMode] = useState<ModePref>(loadMode);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [active, setActive] = useState(0);
   const [view, setView] = useState<View>("host");
@@ -173,7 +177,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const [tabJobs, setTabJobs] = useState<Record<number, TabJobs>>({});
   /** linhas concluídas que o usuário tirou da fila */
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
-  /** fila de transferências aberta embaixo (rail, tecla t) */
+  /** fila de transferências aberta embaixo (barra de baixo, tecla t) */
   const [queueOpen, setQueueOpen] = useState(false);
   const [collecting, setCollecting] = useState<string[]>([]);
   const [sideWidth, setSideWidth] = useState(() => {
@@ -184,11 +188,6 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   /** menu "Arquivos" (SFTP/FTP) aberto (as teclas vão para ele) */
   const [xferMenu, setXferMenu] = useState(false);
   const update = useUpdate();
-
-  function setChip(c: Chip) {
-    setChipState(c);
-    localStorage.setItem(CHIP_KEY, c);
-  }
 
   /** Reiniciar para atualizar: com sessões ou transferências abertas, pergunta antes. */
   function restartToUpdate() {
@@ -221,6 +220,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     handle.addEventListener("pointercancel", up);
   }
   const [, setNow] = useState(0);
+  const [closing, setClosing] = useState<number[]>([]);
   const terms = useRef<Record<number, TermHandle | RdpHandle | null>>({});
   const nextKey = useRef(0);
   const search = useRef<HTMLInputElement>(null);
@@ -232,7 +232,22 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       const rest = ts.filter((x) => x.msg !== msg);
       return [...rest, { id: ++toastSeq, msg, at, error }].slice(-TOAST_MAX);
     });
-  const dismiss = (id: number) => setToasts((ts) => ts.filter((x) => x.id !== id));
+  /** A notificação sai com animação (classe `out`) e só depois é removida. */
+  const dismiss = (id: number) => {
+    setToasts((ts) => ts.map((x) => (x.id === id ? { ...x, out: true } : x)));
+    window.setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== id)), 180);
+  };
+  /** Notas editadas no detalhe: mesmo caminho do formulário (host_get + host_save). */
+  async function saveNotes(alias: string, notes: string) {
+    try {
+      const form = await hostGet(alias);
+      setHosts(await hostSave(alias, { ...form, notes }));
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  }
   const report = (e: unknown) => setStatus(String(e), true);
 
   // relógio de 1 s: tempo de conexão, "há 5 min" e as notificações que somem sozinhas
@@ -240,8 +255,10 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     const timer = setInterval(() => {
       setNow((n) => n + 1);
       setToasts((ts) => {
-        const live = ts.filter((x) => Date.now() - x.at < (x.error ? TOAST_ERROR_MS : TOAST_MS));
-        return live.length === ts.length ? ts : live;
+        const gone = ts.filter((x) => !x.out && Date.now() - x.at >= (x.error ? TOAST_ERROR_MS : TOAST_MS));
+        if (!gone.length) return ts;
+        gone.forEach((x) => window.setTimeout(() => setToasts((l) => l.filter((y) => y.id !== x.id)), 180));
+        return ts.map((x) => (gone.includes(x) ? { ...x, out: true } : x));
       });
     }, 1000);
     return () => clearInterval(timer);
@@ -298,24 +315,12 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     const q = query.toLowerCase();
     return hosts.filter(
       (h) =>
-        chipMatch(chip, h.kind) &&
-        (!q ||
-          h.alias.toLowerCase().includes(q) ||
-          h.hostname.toLowerCase().includes(q) ||
-          h.user.toLowerCase().includes(q)),
+        !q ||
+        h.alias.toLowerCase().includes(q) ||
+        h.hostname.toLowerCase().includes(q) ||
+        h.user.toLowerCase().includes(q),
     );
-  }, [hosts, query, chip]);
-  /** "Abertos agora": os que têm sessão; o resto vem depois (em pastas ou simples) */
-  const openAliases = sessions
-    .filter((s) => s.kind !== "copyid")
-    .map((s) => s.alias)
-    .join("\n");
-  const openHosts = useMemo(() => {
-    const set = new Set(openAliases.split("\n"));
-    return matching.filter((h) => set.has(h.alias) && sessionOf(h.alias) >= 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matching, openAliases]);
-  const rest = useMemo(() => matching.filter((h) => !openHosts.includes(h)), [matching, openHosts]);
+  }, [hosts, query]);
   /** Grupos automáticos por tipo, na ordem de KINDS; só os que têm hosts depois do filtro.
    *  Na lista simples não há grupos. */
   const groups = useMemo(
@@ -323,22 +328,22 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       grouped
         ? KINDS.map((kind) => ({
             kind,
-            hosts: rest.filter((h) => h.kind === kind),
+            hosts: matching.filter((h) => h.kind === kind),
             // com busca, os grupos com resultado abrem sozinhos
             open: !!query || !collapsed.has(kind),
           })).filter((g) => g.hosts.length > 0)
         : [],
-    [grouped, rest, query, collapsed],
+    [grouped, matching, query, collapsed],
   );
   /** todos os hosts que passam no filtro, na ordem em que aparecem */
   const visible = useMemo(
-    () => [...openHosts, ...(grouped ? groups.flatMap((g) => g.hosts) : rest)],
-    [openHosts, grouped, groups, rest],
+    () => (grouped ? groups.flatMap((g) => g.hosts) : matching),
+    [grouped, groups, matching],
   );
   /** os que aparecem na lista (grupo aberto): é por eles que as setas andam */
   const navList = useMemo(
-    () => [...openHosts, ...(grouped ? groups.flatMap((g) => (g.open ? g.hosts : [])) : rest)],
-    [openHosts, grouped, groups, rest],
+    () => (grouped ? groups.flatMap((g) => (g.open ? g.hosts : [])) : matching),
+    [grouped, groups, matching],
   );
 
   useEffect(() => localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed])), [collapsed]);
@@ -592,6 +597,16 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     }
   }
 
+  /** O × da pílula: ela encolhe e some (classe `closing`) antes de a sessão ser fechada de fato. */
+  function closeTabAnimated(key: number) {
+    if (closing.includes(key)) return;
+    setClosing((c) => [...c, key]);
+    window.setTimeout(() => {
+      closeTab(key);
+      setClosing((c) => c.filter((k) => k !== key));
+    }, 160);
+  }
+
   function closeTab(key: number) {
     const s = sessions.find((x) => x.key === key);
     if (!s) return;
@@ -719,7 +734,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       else if (k === "ArrowUp" || k === "k") move(-1);
       else if ((k === "Home" || k === "g") && navList.length) select(navList[0].alias);
       else if ((k === "End" || k === "G") && navList.length) select(navList[navList.length - 1].alias);
-      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query && grouped && !openHosts.includes(current))
+      else if ((k === "ArrowLeft" || k === "ArrowRight") && current && !query && grouped)
         // ←/→ recolhem/abrem o grupo do host selecionado
         toggleGroup(current.kind, k === "ArrowRight");
       else if (k === "/") {
@@ -799,11 +814,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
               ["Alt ←/→", t("h.switch_session")],
               ["Ctrl ]", t("h.back")],
             ]
-          : [
-              ["Ctrl K", t("h.commands")],
-              ["Enter", t("h.connect")],
-              ["?", t("gui.shortcuts").toLowerCase()],
-            ];
+          : [["?", t("gui.shortcuts").toLowerCase()]];
 
   const panelHost = activeSession && hostByAlias(activeSession.alias);
   const modalHost = (alias: string) => hostByAlias(alias);
@@ -827,7 +838,6 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       rank: (sessionOf(h.alias) >= 0 ? 1e12 : 0) + (h.lastUsed ?? 0),
       run: (shiftKey) => {
         setQuery("");
-        if (!chipMatch(chip, h.kind)) setChip("all");
         if (shiftKey) select(h.alias);
         else {
           setSelected(h.alias);
@@ -899,226 +909,161 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     />
   );
 
-  const railItem = (
-    id: string,
-    icon: string,
-    label: string,
-    key: string,
-    on: boolean,
-    onClick: () => void,
-    badge?: number,
-    disabled?: boolean,
-  ) => (
-    <button
-      key={id}
-      className={`rail-it${on ? " on" : ""}`}
-      data-tip={`${label} · ${key}`}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {icon}
-      {!!badge && <span className="badge">{badge}</span>}
-    </button>
-  );
+  const goHosts = () => {
+    setView("host");
+    setTermFocus(false);
+  };
+  const runningItems = queue.filter((x) => x.state === "run");
+  const firstRun = runningItems[0] as QueueItem | undefined;
+
+  useEffect(() => {
+    const go = () => document.querySelector(".ptab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    go();
+    const id = window.setTimeout(go, 150);
+    return () => window.clearTimeout(id);
+  }, [active, inSession, sessions.length]);
 
   return (
     <div className={`app${resizing ? " resizing" : ""}${queueOpen ? " queue-open" : ""}`}>
-      <nav className="rail">
-        <div className="rail-logo nf" aria-hidden>
-          {ICON.ssh}
-        </div>
-        {railItem("hosts", ICON.server, t("rail.hosts"), inSession ? "Ctrl ]" : "/", !inSession, () => {
-          setView("host");
-          setTermFocus(false);
-        })}
-        {railItem(
-          "sessions",
-          ICON.desktop,
-          t("rail.sessions"),
-          "Tab",
-          inSession,
-          () => goToSession(active),
-          openCount,
-          sessions.length === 0,
-        )}
-        {railItem("transfers", ICON.transfer, t("gui.transfers"), "t", queueOpen, () => setQueueOpen((o) => !o), activeTransfers)}
-        <div className="rail-sp" />
-        {railItem("appearance", ICON.palette, t("gui.appearance"), "T", modal?.kind === "appearance", () =>
-          setModal({ kind: "appearance" }),
-        )}
-        {railItem("settings", ICON.gear, t("gui.settings"), ",", modal?.kind === "settings", () =>
-          setModal({ kind: "settings" }),
-        )}
-      </nav>
-
-      <div className="workspace">
-        <div className="body">
-          {!inSession && (
-            <>
-              <aside className="hostlist" style={{ width: sideWidth }}>
-                <div className="hl-head">
-                  <b>{t("rail.hosts")}</b>
-                  <span className="hl-count">{hosts.length}</span>
-                  <button
-                    className="icon-btn hl-new"
-                    title={`${t("gui.new_host")} (a)`}
-                    onClick={() => setModal({ kind: "form", editing: null })}
-                  >
-                    {ICON.plus}
-                  </button>
-                </div>
-                <label className="search">
-                  <span className="nf">{ICON.search}</span>
-                  <input
-                    ref={search}
-                    value={query}
-                    placeholder={t("gui.search_short")}
-                    spellCheck={false}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={onSearchKey}
-                  />
-                  {!query && <kbd>/</kbd>}
-                </label>
-                <div className="chips" role="tablist">
-                  {CHIPS.map((c) => (
-                    <button
-                      key={c}
-                      role="tab"
-                      aria-selected={chip === c}
-                      title={c === "files" ? t("chip.files_tip") : undefined}
-                      className={`chip${chip === c ? " on" : ""}${c === "all" ? "" : c === "files" ? " k-sftp" : ` k-${c}`}`}
-                      onClick={() => setChip(c)}
-                    >
-                      {c !== "all" && (
-                        <span className="nf">{c === "files" ? ICON.folder : KIND_ICON[c as HostKind]}</span>
-                      )}
-                      {c === "all" ? t("chip.all") : c === "files" ? t("chip.files") : KIND_LABEL[c as HostKind]}
-                    </button>
-                  ))}
-                </div>
-                <div className={`host-list${grouped ? "" : " flat"}`}>
-                  {openHosts.length > 0 && (
-                    <>
-                      <div className="hl-sub">{t("list.open_now")}</div>
-                      {openHosts.map(hostRow)}
-                    </>
-                  )}
-                  {!grouped && rest.length > 0 && (
-                    <>
-                      {openHosts.length > 0 && <div className="hl-sub">{t("list.others")}</div>}
-                      {rest.map(hostRow)}
-                    </>
-                  )}
-                  {groups.length > 0 && openHosts.length > 0 && <div className="hl-sub">{t("list.others")}</div>}
-                  {groups.map((g) => (
-                    <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
-                      <button
-                        className="group-head"
-                        title={g.open ? t("gui.group_collapse") : t("gui.group_expand")}
-                        disabled={!!query}
-                        onClick={() => toggleGroup(g.kind)}
-                      >
-                        <span className="nf chev">{g.open ? ICON.chevronDown : ICON.chevronRight}</span>
-                        <span className="nf folder">{g.open ? ICON.folderOpen : ICON.folder}</span>
-                        <span className="group-name">{KIND_LABEL[g.kind]}</span>
-                        <span className="group-count">{g.hosts.length}</span>
-                      </button>
-                      {g.open && g.hosts.map(hostRow)}
-                    </div>
-                  ))}
-                  {visible.length === 0 && (
-                    <div className="empty-list">
-                      {hosts.length ? t("ui.no_match") : t("gui.select_host")}
-                    </div>
-                  )}
-                </div>
-              </aside>
+      <header className="topbar">
+        <span className="word" aria-hidden>
+          ssh<span>deck</span>
+        </span>
+        <div className="ptabs" role="tablist">
+          <div
+            role="tab"
+            aria-selected={!inSession}
+            className={`ptab${!inSession ? " on" : ""}`}
+            title={`${t("rail.hosts")}${inSession ? " (Ctrl+])" : ""}`}
+            onMouseDown={goHosts}
+          >
+            <span className="nf ti">{ICON.home}</span>
+            <span className="label">{t("rail.hosts")}</span>
+          </div>
+          {sessions.map((s, i) => {
+            const h = hostByAlias(s.alias);
+            const isActive = inSession && i === active;
+            const copyid = s.kind === "copyid";
+            const files = s.kind === "files";
+            const proto = (s.proto ?? "").toUpperCase();
+            return (
               <div
-                className="splitter"
-                onPointerDown={startResize}
-                onDoubleClick={() => {
-                  setSideWidth(SIDE_DEFAULT);
-                  localStorage.removeItem("sidebar-width");
-                }}
-              />
-            </>
-          )}
+                key={s.key}
+                role="tab"
+                aria-selected={isActive}
+                className={`ptab k-${copyid ? "copyid" : files ? (s.proto ?? "sftp") : (h?.kind ?? "ssh")}${isActive ? " on" : ""}${s.ended ? " ended" : ""}${closing.includes(s.key) ? " closing" : ""}`}
+                title={copyid ? `ssh-copy-id ${s.alias}` : files ? `${proto} ${s.alias}` : `${(h?.kind ?? "ssh").toUpperCase()} ${s.alias}`}
+                onMouseDown={() => goToSession(i)}
+              >
+                <span className={`live${s.ended ? " off" : s.connecting ? " wait" : ""}`} />
+                <span className="nf ti">
+                  {copyid ? ICON.key : files ? (s.proto === "smb" ? ICON.folderOpen : KIND_ICON[s.proto ?? "sftp"]) : KIND_ICON[h?.kind ?? "ssh"]}
+                </span>
+                <span className="label">{s.alias}</span>
+                {(files || copyid) && <span className="tsub">{copyid ? "ssh-copy-id" : proto}</span>}
+                <span
+                  className="x"
+                  role="button"
+                  title={`${t("gui.close")} (x)`}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => closeTabAnimated(s.key)}
+                >
+                  {ICON.close}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        <button className="tsearch" onClick={() => setModal({ kind: "palette" })}>
+          <span className="nf">{ICON.search}</span>
+          <span className="ph">{t("top.cmd")}</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        {inSession && (scrollback[activeSession!.key] ?? 0) > 0 && (
+          <span className="history-tag">{t("ui.history", { n: scrollback[activeSession!.key] })}</span>
+        )}
+        {inSession && (activeSession!.kind === "ssh" || activeSession!.kind === "rdp") && (
+          <button
+            className={`ticon${showPanel ? " on" : ""}`}
+            title={`${t("gui.panel")} (Alt+I)`}
+            onClick={() => setShowPanel((p) => !p)}
+          >
+            {ICON.panel}
+          </button>
+        )}
+        <button
+          className={`ticon${modal?.kind === "appearance" ? " on" : ""}`}
+          title={`${t("gui.appearance")} (T)`}
+          aria-label={t("gui.appearance")}
+          onClick={() => setModal({ kind: "appearance" })}
+        >
+          {ICON.palette}
+        </button>
+        <button
+          className={`ticon${modal?.kind === "settings" ? " on" : ""}`}
+          title={`${t("gui.settings")} (,)`}
+          aria-label={t("gui.settings")}
+          onClick={() => setModal({ kind: "settings" })}
+        >
+          {ICON.gear}
+        </button>
+      </header>
 
-          <main className="main">
-            {inSession ? (
-              <div className="tabs">
-                {sessions.map((s, i) => {
-                  const h = hostByAlias(s.alias);
-                  const isActive = i === active;
-                  const copyid = s.kind === "copyid";
-                  const files = s.kind === "files";
-                  const proto = (s.proto ?? "").toUpperCase();
-                  return (
-                    <div
-                      key={s.key}
-                      className={`tab k-${copyid ? "copyid" : files ? (s.proto ?? "sftp") : (h?.kind ?? "ssh")}${isActive ? " active" : ""}${isActive && termFocus ? " focused" : ""}${s.ended ? " ended" : ""}`}
-                      title={copyid ? `ssh-copy-id ${s.alias}` : files ? `${proto} ${s.alias}` : `${(h?.kind ?? "ssh").toUpperCase()} ${s.alias}`}
-                      onMouseDown={() => goToSession(i)}
-                    >
-                      <span className={`nf ti${s.connecting ? " wait" : ""}`}>
-                        {copyid ? ICON.key : files ? (s.proto === "smb" ? ICON.folderOpen : KIND_ICON[s.proto ?? "sftp"]) : KIND_ICON[h?.kind ?? "ssh"]}
-                      </span>
-                      <span className="label">{s.alias}</span>
-                      {(files || copyid) && <span className="tsub">{copyid ? "ssh-copy-id" : proto}</span>}
-                      <button
-                        className="icon-btn close"
-                        title={`${t("gui.close")} (x)`}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={() => closeTab(s.key)}
-                      >
-                        {ICON.close}
-                      </button>
-                    </div>
-                  );
-                })}
-                <button className="tab-plus" title={`${t("tabs.new")} (Ctrl+K)`} onClick={() => setModal({ kind: "palette" })}>
-                  {ICON.plus}
-                </button>
-                <div className="spacer" />
-                {(scrollback[activeSession!.key] ?? 0) > 0 && (
-                  <span className="history-tag">{t("ui.history", { n: scrollback[activeSession!.key] })}</span>
+      <div className="body">
+        {!inSession && (
+          <>
+            <aside className="hostlist" style={{ width: sideWidth }}>
+              <label className="hl-filter">
+                <span className="nf">{ICON.search}</span>
+                <input
+                  ref={search}
+                  value={query}
+                  placeholder={t("list.filter")}
+                  spellCheck={false}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={onSearchKey}
+                />
+                {!query && <kbd>/</kbd>}
+              </label>
+              <div className="host-list">
+                {grouped
+                  ? groups.map((g) => (
+                      <div className={`host-group k-${g.kind}${g.open ? " open" : ""}`} key={g.kind}>
+                        <button
+                          className="group-head"
+                          title={g.open ? t("gui.group_collapse") : t("gui.group_expand")}
+                          disabled={!!query}
+                          onClick={() => toggleGroup(g.kind)}
+                        >
+                          <span className="chev">{g.open ? ICON.chevronDown : ICON.chevronRight}</span>
+                          <span className="group-name">{KIND_LABEL[g.kind]}</span>
+                          <span className="group-count">{g.hosts.length}</span>
+                        </button>
+                        {g.open && g.hosts.map(hostRow)}
+                      </div>
+                    ))
+                  : matching.map(hostRow)}
+                {visible.length === 0 && (
+                  <div className="empty-list">{hosts.length ? t("ui.no_match") : t("gui.select_host")}</div>
                 )}
-                <div className="tools">
-                  {(activeSession!.kind === "ssh" || activeSession!.kind === "rdp") && (
-                    <button
-                      className={`icon-btn${showPanel ? " on" : ""}`}
-                      title={`${t("gui.panel")} (Alt+I)`}
-                      onClick={() => setShowPanel((p) => !p)}
-                    >
-                      {ICON.panel}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="topbar">
-                <div className="crumbs-top">
-                  <button className="crumb-btn" onClick={() => search.current?.focus()}>
-                    {t("rail.hosts")}
-                  </button>
-                  {current && (
-                    <>
-                      <span className="nf sep">{ICON.chevronRight}</span>
-                      <span>{KIND_LABEL[current.kind]}</span>
-                      <span className="nf sep">{ICON.chevronRight}</span>
-                      <b>{current.alias}</b>
-                    </>
-                  )}
-                </div>
-                <button className="cmdbox" onClick={() => setModal({ kind: "palette" })}>
-                  <span className="nf">{ICON.search}</span>
-                  <span className="cmd-ph">{t("top.cmd")}</span>
-                  <kbd>Ctrl K</kbd>
+                <button className="new-host" title="a" onClick={() => setModal({ kind: "form", editing: null })}>
+                  <span className="nf">{ICON.plus}</span>
+                  {t("gui.new_host")}
                 </button>
               </div>
-            )}
+            </aside>
+            <div
+              className="splitter"
+              onPointerDown={startResize}
+              onDoubleClick={() => {
+                setSideWidth(SIDE_DEFAULT);
+                localStorage.removeItem("sidebar-width");
+              }}
+            />
+          </>
+        )}
 
+        <main className="main">
             <div className="content">
               {/* os terminais ficam montados mesmo escondidos, para as sessões não caírem */}
               <div className="term-area" style={{ display: inSession ? "block" : "none" }}>
@@ -1210,6 +1155,13 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
                     onEdit={() => setModal({ kind: "form", editing: current.alias })}
                     onDelete={() => setModal({ kind: "delete", alias: current.alias })}
                     onDisconnect={() => closeSession(current.alias)}
+                    onCopyText={(text) =>
+                      clipWrite(text).then(
+                        () => true,
+                        (e) => (report(e), false),
+                      )
+                    }
+                    onSaveNotes={(notes) => saveNotes(current.alias, notes)}
                   />
                 ) : (
                   <div className="placeholder">
@@ -1235,37 +1187,60 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
           </main>
         </div>
 
-        {queueOpen && (
-          <TransferQueue
-            items={queue}
-            onCancel={cancelQueued}
-            onDismiss={(x) => dismissQueued([x.key])}
-            onClear={() => dismissQueued(queue.filter((x) => x.state !== "run").map((x) => x.key))}
-            onClose={() => setQueueOpen(false)}
-          />
-        )}
+      {queueOpen && (
+        <TransferQueue
+          items={queue}
+          onCancel={cancelQueued}
+          onDismiss={(x) => dismissQueued([x.key])}
+          onClear={() => dismissQueued(queue.filter((x) => x.state !== "run").map((x) => x.key))}
+          onClose={() => setQueueOpen(false)}
+        />
+      )}
 
-        <footer className="statusbar">
-          <span className="left">
-            <span className={`status-dot${openCount > 0 ? " on" : ""}`} />
-            {t("gui.hosts_n", { n: hosts.length })}
-            {openCount > 0 && ` · ${t("sb.sessions", { n: openCount })}`}
-            {activeTransfers > 0 && ` · ${t("sb.transfers", { n: activeTransfers })}`}
-          </span>
-          <span className="right">
-            <UpdatePill s={update} onRestart={restartToUpdate} />
-            {hints.map(([k, d]) => (
-              <span className="hint" key={k}>
-                <kbd>{k}</kbd> {d}
+      <footer className="statusbar">
+        <span>
+          {t("gui.hosts_n", { n: hosts.length })}
+          {openCount > 0 && ` · ${t("sb.sessions", { n: openCount })}`}
+        </span>
+        <button
+          className={`sb-xfer${queueOpen ? " on" : ""}`}
+          title={`${t("gui.transfers")} (t)`}
+          onClick={() => setQueueOpen((o) => !o)}
+        >
+          <span className="nf">{firstRun ? (firstRun.upload ? ICON.upload : ICON.download) : ICON.transfer}</span>
+          {firstRun ? (
+            <>
+              <span className="sb-name">
+                {firstRun.name}
+                {runningItems.length > 1 && ` +${runningItems.length - 1}`}
               </span>
-            ))}
-          </span>
-        </footer>
-      </div>
+              <span className={`sb-bar${firstRun.percent === null ? " indet" : ""}`}>
+                <i style={{ width: `${firstRun.percent ?? 0}%` }} />
+              </span>
+              <span className="sb-pct">{firstRun.percent !== null ? `${firstRun.percent}%` : ""}</span>
+            </>
+          ) : (
+            t("gui.transfers")
+          )}
+        </button>
+        <span className="right">
+          <UpdatePill s={update} onRestart={restartToUpdate} />
+          {hints.map(([k, d]) => (
+            <span
+              className="hint"
+              key={k}
+              style={k === "?" ? { cursor: "pointer" } : undefined}
+              onClick={k === "?" ? () => setModal({ kind: "help" }) : undefined}
+            >
+              <kbd>{k}</kbd> {d}
+            </span>
+          ))}
+        </span>
+      </footer>
 
       <div className="toasts" aria-live="polite">
         {toasts.map((x) => (
-          <div key={x.id} className={`toast${x.error ? " error" : ""}`} role={x.error ? "alert" : "status"}>
+          <div key={x.id} className={`toast${x.error ? " error" : ""}${x.out ? " out" : ""}`} role={x.error ? "alert" : "status"}>
             <span className="nf">{x.error ? ICON.warnCircle : ICON.info}</span>
             <span className="toast-msg">{x.msg}</span>
             <button className="icon-btn" title={t("gui.close")} onClick={() => dismiss(x.id)}>
@@ -1407,6 +1382,11 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         <AppearanceModal
           theme={theme}
           layout={layout}
+          mode={mode}
+          onMode={(m) => {
+            applyMode(m);
+            setMode(m);
+          }}
           onTheme={(id) => {
             applyTheme(id);
             setTheme(id);
@@ -1458,10 +1438,11 @@ function HostItem({
       className={`host-item k-${h.kind}${selected ? " sel" : ""}`}
       onMouseDown={onClick}
       onDoubleClick={onOpen}
+      title={`${h.user ? `${h.user}@` : ""}${h.hostname}`}
     >
-      <KindBadge h={h} connection={connection} />
+      <span className="nf hi">{KIND_ICON[h.kind]}</span>
       <span className="alias">{h.alias}</span>
-      <span className="addr">{h.hostname}</span>
+      {connection !== undefined && <span className={`live${connection ? "" : " wait"}`} />}
       <span className="when">{connection !== undefined ? t("info.ago_now") : h.lastUsed ? agoShort(h.lastUsed) : ""}</span>
     </div>
   );

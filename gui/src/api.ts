@@ -134,6 +134,9 @@ export type UpdateStatus = {
   error: string | null;
 };
 
+export const clipWrite = (text: string) => invoke<void>("clip_write", { text });
+export const clipRead = () => invoke<string>("clip_read");
+
 export const updateStatus = () => invoke<UpdateStatus>("update_status");
 export const updateCheck = () => invoke<UpdateStatus>("update_check");
 export const updateDownload = () => invoke<void>("update_download");

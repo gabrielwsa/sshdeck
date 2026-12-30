@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import {
   type CopyEvent,
@@ -9,16 +9,21 @@ import {
   filesClose,
   filesCopy,
   filesExisting,
+  filesGit,
   filesList,
   filesMkdir,
   filesOpen,
   filesRemove,
+  clipWrite,
   filesRename,
+  type GitInfo,
 } from "./api";
 import { t } from "./i18n";
 import { Confirm, Modal } from "./modals";
 import { Connecting, ICON } from "./ui";
 import { Select } from "./Select";
+import Terminal, { type TermHandle } from "./Terminal";
+import { gitEnabled, gitLetter, setGitEnabled, shq } from "./shell";
 
 /** Uma coluna: o computador (remote = false) ou o servidor. */
 type Pane = {
@@ -92,6 +97,15 @@ function savedSorts(): [Sort, Sort] {
     { by: "name", desc: false },
   ];
 }
+const TERM_H_KEY = "sshdeck.files.term.h";
+const TERM_SYNC_KEY = "sshdeck.files.term.sync";
+const TERM_MIN = 120;
+const savedTermH = () => {
+  const n = Number(localStorage.getItem(TERM_H_KEY));
+  return Number.isFinite(n) && n >= TERM_MIN ? n : 260;
+};
+/** um shell da sessão (o mesmo host); `cwd` é onde ele começou */
+type TermTab = { key: number; n: number; cwd: string };
 const savedLimit = () => {
   const n = Number(localStorage.getItem(LIMIT_KEY) ?? 500);
   return LIMITS.includes(n) ? n : 500;
@@ -183,6 +197,29 @@ export default function FilesTab({
   const [jobs, setJobs] = useState<Job[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [pathEdit, setPathEdit] = useState<[string | null, string | null]>([null, null]);
+  // terminal embaixo dos painéis (só SFTP): fica montado depois de aberto, mesmo escondido
+  const canTerm = proto === "sftp";
+  const [tabs, setTabs] = useState<TermTab[]>([]);
+  const [tabKey, setTabKey] = useState(0);
+  const [termOpen, setTermOpen] = useState(false);
+  const [inTerm, setInTerm] = useState(false);
+  const [maxed, setMaxed] = useState(false);
+  const [termH, setTermH] = useState(savedTermH);
+  const [sync, setSync] = useState(() => localStorage.getItem(TERM_SYNC_KEY) !== "off");
+  const termRefs = useRef<Record<number, TermHandle | null>>({});
+  const nextTab = useRef(1);
+  /** pasta em que o shell está, se for certo (sync fez o cd ou o shell abriu lá e ninguém deu Enter) */
+  const shellDir = useRef<string | null>(null);
+  /** comando a digitar assim que o terminal recém-aberto existir */
+  const queued = useRef<{ text: string; enter: boolean } | null>(null);
+  /** cd que o painel mandou ao shell e ainda não voltou por OSC 7 (evita o vai-e-volta) */
+  const pendingCd = useRef<{ path: string; until: number } | null>(null);
+  const cwdTimer = useRef(0);
+  // git do servidor (somente leitura): estado da pasta aberta no painel remoto
+  const [gitOn, setGitOn] = useState(gitEnabled);
+  const [git, setGit] = useState<GitInfo | null>(null);
+  const [gitTick, setGitTick] = useState(0);
+  const gitSeq = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const lists = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
   const anchor = useRef<[number, number]>([0, 0]);
@@ -306,9 +343,9 @@ export default function FilesTab({
   useEffect(() => cb.current.onJobs?.(jobs), [jobs]);
 
   useEffect(() => {
-    if (visible && focused && !dialog) lists[side].current?.focus();
+    if (visible && focused && !dialog && !(termOpen && inTerm)) lists[side].current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, focused, side, dialog]);
+  }, [visible, focused, side, dialog, termOpen, inTerm]);
 
   // o cursor sempre visível na lista
   useEffect(() => {
@@ -332,7 +369,10 @@ export default function FilesTab({
   }
 
   function open(s: number, e: FileEntry) {
+    const g = s === 1 ? gitStatus.get(e.path) : undefined;
     if (e.dir) void load(s, e.path);
+    // arquivo modificado no git: o diff no terminal em vez de baixar (F5 baixa)
+    else if (g && g !== "??" && canTerm && git) gitCommand("diff", e, g);
     else copy(s, [e]);
   }
 
@@ -387,6 +427,7 @@ export default function FilesTab({
       if (ev.type === "finished") {
         const current = opts.current.panes[to];
         if (current.path === dest && !current.loading) void load(to, dest, true);
+        if (to === 1) refreshGit();
         if (ev.error) cb.current.onStatus(t("files.copy_failed", { name: label, err: ev.error }));
         else if (ev.cancelled) cb.current.onStatus(t("files.copy_cancelled", { name: label }));
         else {
@@ -510,7 +551,10 @@ export default function FilesTab({
     else if (e.ctrlKey && (k === "f" || k === "F")) filterInputs[s].current?.focus();
     else if (e.ctrlKey && (k === "d" || k === "D")) requestDisconnect();
     else if (k === "Escape" && p.filter) setFilter(s, "", true);
-    else if (e.ctrlKey && (k === "r" || k === "R")) void load(s, p.path, true);
+    else if (e.ctrlKey && (k === "r" || k === "R")) {
+      void load(s, p.path, true);
+      if (s === 1) refreshGit();
+    }
     else if (e.ctrlKey && (k === "l" || k === "L")) setPathEdit((pe) => (s === 0 ? [p.path, pe[1]] : [pe[0], p.path]));
     else handled = false;
     if (handled) {
@@ -563,6 +607,225 @@ export default function FilesTab({
     }
     setDialog(null);
     void load(s, panes[s].path, true);
+    if (s === 1) refreshGit();
+  }
+
+  // --- git (somente leitura) ---
+  const refreshGit = useCallback(() => setGitTick((n) => n + 1), []);
+  const remotePath = panes[1].path;
+  useEffect(() => {
+    const on = () => setGitOn(gitEnabled());
+    window.addEventListener("sshdeck-git", on);
+    return () => window.removeEventListener("sshdeck-git", on);
+  }, []);
+  useEffect(() => {
+    const seq = ++gitSeq.current;
+    if (!canTerm || !gitOn || rid === null || !remotePath) {
+      setGit(null);
+      return;
+    }
+    // saiu do repositório: some já; dentro dele, mantém o estado antigo até chegar o novo
+    setGit((g) => (g && (g.top === "/" || remotePath === g.top || remotePath.startsWith(`${g.top}/`)) ? g : null));
+    const timer = window.setTimeout(() => {
+      filesGit(rid, remotePath).then(
+        (r) => gitSeq.current === seq && setGit(r),
+        () => gitSeq.current === seq && setGit(null),
+      );
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [canTerm, gitOn, rid, remotePath, gitTick]);
+
+  /** caminho absoluto -> código XY (pastas: o mais importante dos itens dentro delas) */
+  const gitStatus = useMemo(() => {
+    const m = new Map<string, string>();
+    if (!git) return m;
+    const rank = (c: string) => ["bad", "mod", "del", "add", "new"].indexOf(gitLetter(c).tone);
+    const agg = new Map<string, string>();
+    for (const e of git.entries) {
+      m.set(e.path, e.code);
+      for (let p = parent(e.path); p.length > git.top.length; p = parent(p)) {
+        const cur = agg.get(p);
+        if (!cur || rank(e.code) < rank(cur)) agg.set(p, e.code);
+      }
+    }
+    for (const [p, c] of agg) if (!m.has(p)) m.set(p, c);
+    return m;
+  }, [git]);
+  const gitMod = git ? git.entries.filter((e) => e.code !== "??").length : 0;
+  const gitNew = git ? git.entries.length - gitMod : 0;
+  const showGit = canTerm && !!git;
+
+  // --- terminal embaixo dos painéis ---
+  function addTab(cwd: string) {
+    const key = nextTab.current++;
+    setTabs((ts) => [...ts, { key, n: key, cwd }]);
+    setTabKey(key);
+  }
+
+  /** Mostra o terminal (abre o primeiro shell na pasta do painel remoto). `true` = acabou de ser criado. */
+  function showTerm(): boolean {
+    const path = opts.current.panes[1].path;
+    if (!canTerm || ridRef.current === null || !path) return false;
+    setTermOpen(true);
+    setInTerm(true);
+    if (tabs.length) return false;
+    shellDir.current = path;
+    addTab(path);
+    return true;
+  }
+
+  function toggleTerm() {
+    if (dialog) return;
+    if (termOpen) {
+      setTermOpen(false);
+      setInTerm(false);
+    } else showTerm();
+  }
+  const toggleRef = useRef(toggleTerm);
+  toggleRef.current = toggleTerm;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!visible || !focused || !canTerm) return;
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.code === "Backquote") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) toggleRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [visible, focused, canTerm]);
+
+  function closeTab(key: number) {
+    const rest = tabs.filter((x) => x.key !== key);
+    delete termRefs.current[key];
+    setTabs(rest);
+    if (!rest.length) {
+      setTermOpen(false);
+      setInTerm(false);
+      setMaxed(false);
+      shellDir.current = null;
+    } else if (tabKey === key) setTabKey(rest[rest.length - 1].key);
+  }
+
+  /**
+   * Digita no shell como se fosse o usuário: Ctrl+U limpa a linha e o texto entra, com Enter ou
+   * sem (o usuário confirma). Só se o terminal estiver num prompt livre, para não bagunçar
+   * um programa rodando nem texto já digitado.
+   */
+  function typeInTerm(text: string, enter: boolean) {
+    if (showTerm()) {
+      queued.current = { text, enter };
+      return;
+    }
+    const h = termRefs.current[tabKey];
+    if (!h || !h.atPrompt()) return cb.current.onStatus(t("term.busy"));
+    h.write(`\x15${text}${enter ? "\r" : ""}`);
+    h.focus();
+  }
+  // o terminal recém-criado ainda não existia quando o comando foi pedido
+  useEffect(() => {
+    const q = queued.current;
+    const h = termRefs.current[tabKey];
+    if (!q || !h) return;
+    queued.current = null;
+    h.write(q.text + (q.enter ? "\r" : ""));
+  }, [tabs, tabKey]);
+
+  /** git diff/log/pull no shell. diff e log rodam; pull só é digitado (o Enter é do usuário). */
+  function gitCommand(kind: "diff" | "log" | "pull", entry?: FileEntry, code?: string) {
+    const dir = opts.current.panes[1].path;
+    const qd = shq(dir);
+    if (qd === null) return cb.current.onStatus(t("term.bad_name"));
+    // o shell só é conhecido na pasta do painel se nada o moveu; senão o comando leva `-C`
+    const base = !tabs.length || shellDir.current === dir ? "git" : `git -C ${qd}`;
+    let args = "pull";
+    if (kind === "log") args = "log --oneline -n 20";
+    if (kind === "diff") {
+      const name = entry ? shq(entry.name) : "";
+      if (name === null) return cb.current.onStatus(t("term.bad_name"));
+      // só no índice: --cached; nos dois: contra o HEAD
+      const [x, y] = [code?.[0] ?? " ", code?.[1] ?? " "];
+      const mode = x !== " " && y === " " ? " --cached" : x !== " " && y !== " " ? " HEAD" : "";
+      args = `diff${mode}${name ? ` -- ${name}` : ""}`;
+    }
+    typeInTerm(`${base} ${args}`, kind !== "pull");
+  }
+
+  // o painel remoto mudou de pasta: o shell acompanha (se ligado), sem apagar o que o usuário digita
+  useEffect(() => {
+    if (!sync || !tabs.length || !remotePath || shellDir.current === remotePath) return;
+    const qd = shq(remotePath);
+    if (qd === null) return void cb.current.onStatus(t("term.bad_name"));
+    let sent = false;
+    for (const tb of tabs) {
+      const h = termRefs.current[tb.key];
+      if (h?.atPrompt()) {
+        // espaço na frente: fica fora do histórico (HISTCONTROL=ignorespace)
+        h.write(`\x15 cd -- ${qd}\r`);
+        sent = true;
+        pendingCd.current = { path: remotePath, until: Date.now() + 3000 };
+      }
+    }
+    if (sent) shellDir.current = remotePath;
+    else cb.current.onStatus(t("term.busy"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sync, remotePath, tabs.length]);
+
+  /**
+   * O shell informou a pasta (OSC 7): o painel remoto vai para lá, se a sincronização estiver
+   * ligada. Só vale para o terminal em foco na aba; o `cd` que o próprio painel mandou é
+   * ignorado quando volta (e qualquer relato antigo enquanto ele não voltou).
+   */
+  function onShellCwd(key: number, path: string) {
+    if (key !== tabKeyRef.current) return;
+    const pend = pendingCd.current;
+    if (pend && Date.now() < pend.until) {
+      if (path === pend.path) {
+        pendingCd.current = null;
+        shellDir.current = path;
+      }
+      return;
+    }
+    pendingCd.current = null;
+    // o shell está aí, certo ou não: os comandos git usam isso
+    shellDir.current = path;
+    if (!syncRef.current || path === opts.current.panes[1].path) return;
+    window.clearTimeout(cwdTimer.current);
+    cwdTimer.current = window.setTimeout(() => {
+      if (opts.current.panes[1].path !== path) void load(1, path);
+    }, 150);
+  }
+  const tabKeyRef = useRef(tabKey);
+  tabKeyRef.current = tabKey;
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+  useEffect(() => () => window.clearTimeout(cwdTimer.current), []);
+
+  function dragSplit(ev: React.MouseEvent) {
+    ev.preventDefault();
+    const y0 = ev.clientY;
+    const h0 = termH;
+    const max = Math.max(TERM_MIN, (root.current?.clientHeight ?? 700) - 220);
+    let h = h0;
+    const move = (m: MouseEvent) => {
+      h = Math.max(TERM_MIN, Math.min(max, h0 - (m.clientY - y0)));
+      setTermH(h);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.classList.remove("resizing-v");
+      localStorage.setItem(TERM_H_KEY, String(Math.round(h)));
+    };
+    document.body.classList.add("resizing-v");
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  function setSyncPref(on: boolean) {
+    setSync(on);
+    localStorage.setItem(TERM_SYNC_KEY, on ? "on" : "off");
   }
 
   const paneView = (s: number) => {
@@ -575,7 +838,10 @@ export default function FilesTab({
     return (
       <div
         className={`fpane${side === s ? " active" : ""}`}
-        onMouseDown={() => setSide(s)}
+        onMouseDown={() => {
+          setSide(s);
+          setInTerm(false);
+        }}
         onDragOver={(e) => {
           if (canWrite && e.dataTransfer.types.includes(`sshdeck/from-${1 - s}`)) e.preventDefault();
         }}
@@ -616,7 +882,10 @@ export default function FilesTab({
             <button className="icon-btn" title={`${t("files.up")} (Backspace)`} onClick={() => void load(s, parent(p.path))}>
               {ICON.up}
             </button>
-            <button className="icon-btn" title={`${t("files.refresh")} (Ctrl+R)`} onClick={() => void load(s, p.path, true)}>
+            <button className="icon-btn" title={`${t("files.refresh")} (Ctrl+R)`} onClick={() => {
+                void load(s, p.path, true);
+                if (s === 1) refreshGit();
+              }}>
               {ICON.refresh}
             </button>
             <button
@@ -627,6 +896,27 @@ export default function FilesTab({
             >
               {ICON.folderPlus}
             </button>
+            {remote && canTerm && (
+              <>
+                <button
+                  className={`icon-btn${gitOn ? " on" : ""}`}
+                  title={t(gitOn ? "git.toggle_on" : "git.toggle_off")}
+                  aria-pressed={gitOn}
+                  onClick={() => setGitEnabled(!gitOn)}
+                >
+                  {ICON.branch}
+                </button>
+                <button
+                  className={`icon-btn${termOpen ? " on" : ""}`}
+                  title={t("term.toggle")}
+                  aria-pressed={termOpen}
+                  disabled={rid === null}
+                  onClick={toggleTerm}
+                >
+                  {ICON.ssh}
+                </button>
+              </>
+            )}
             {remote && (
               <button className="icon-btn danger" title={`${t("gui.disconnect")} (Ctrl+D)`} onClick={requestDisconnect}>
                 {ICON.power}
@@ -702,7 +992,7 @@ export default function FilesTab({
             {!p.filter && <kbd>Ctrl F</kbd>}
           </label>
         </div>
-        <div className="fcols">
+        <div className={`fcols${remote && showGit ? " g" : ""}`}>
           <span />
           {(
             [
@@ -713,16 +1003,22 @@ export default function FilesTab({
           ).map(([by, label, cls]) => {
             const on = sorts[s].by === by;
             return (
-              <button
-                key={by}
-                type="button"
-                className={`fsort${cls}${on ? " on" : ""}`}
-                title={t("files.sort_hint")}
-                onClick={() => sortBy(s, by)}
-              >
-                {label}
-                <span className="nf">{on ? (sorts[s].desc ? ICON.sortDown : ICON.sortUp) : ""}</span>
-              </button>
+              <Fragment key={by}>
+                <button
+                  type="button"
+                  className={`fsort${cls}${on ? " on" : ""}`}
+                  title={t("files.sort_hint")}
+                  onClick={() => sortBy(s, by)}
+                >
+                  {label}
+                  <span className="nf">{on ? (sorts[s].desc ? ICON.sortDown : ICON.sortUp) : ""}</span>
+                </button>
+                {by === "name" && remote && showGit && (
+                  <span className="fgit-h" title={t("git.status_tip")}>
+                    {t("git.col")}
+                  </span>
+                )}
+              </Fragment>
             );
           })}
           {p.loading && <div className="fload" role="progressbar" aria-label={t("transfer.loading")} />}
@@ -748,7 +1044,7 @@ export default function FilesTab({
             list.map((e, i) => (
               <div
                 key={e.path}
-                className={`frow${p.sel.includes(e.path) ? " sel" : ""}${i === p.cursor && side === s ? " cursor" : ""}`}
+                className={`frow${remote && showGit ? " g" : ""}${p.sel.includes(e.path) ? " sel" : ""}${i === p.cursor && side === s ? " cursor" : ""}`}
                 draggable={!remote || !shareList}
                 onDragStart={(ev) => {
                   const items = p.sel.includes(e.path) ? p.sel : [e.path];
@@ -773,6 +1069,16 @@ export default function FilesTab({
                   {e.name}
                   {e.link && <span className="nf faint flink">{ICON.link}</span>}
                 </span>
+                {remote && showGit && (
+                  <span className="fgit">
+                    {(() => {
+                      const code = gitStatus.get(e.path);
+                      if (!code) return null;
+                      const g = gitLetter(code);
+                      return <span className={`gl ${g.tone}`}>{g.letter}</span>;
+                    })()}
+                  </span>
+                )}
                 <span className="num fsize">{e.dir ? "" : fmtSize(e.size)}</span>
                 <span className="fdate">{fmtDate(e.mtime)}</span>
               </div>
@@ -813,10 +1119,157 @@ export default function FilesTab({
       style={{ display: visible ? "flex" : "none" }}
       onMouseDown={onClick}
     >
-      <div className="fpanes">
+      {showGit && git && (
+        <div className="gitbar">
+          <span className="g-branch">
+            <span className="nf">{ICON.branch}</span>
+            {git.detached ? t("git.detached") : git.branch}
+          </span>
+          {git.upstream && (
+            <span
+              className="gchip"
+              title={[
+                git.ahead ? t("git.ahead", { n: git.ahead }) : "",
+                git.behind ? t("git.behind", { n: git.behind }) : "",
+                git.upstream,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            >
+              <span className="nf">{ICON.up}</span>
+              {git.ahead}
+              <span className="nf">{ICON.down}</span>
+              {git.behind}
+            </span>
+          )}
+          {gitMod > 0 && (
+            <span className="gchip mod">{gitMod === 1 ? t("git.modified_1") : t("git.modified", { n: gitMod })}</span>
+          )}
+          {gitNew > 0 && (
+            <span className="gchip new">{gitNew === 1 ? t("git.new_1") : t("git.new", { n: gitNew })}</span>
+          )}
+          {gitMod + gitNew === 0 && <span className="gchip ok">{t("git.clean")}</span>}
+          <span className="g-detected" title={git.top}>
+            {t("git.detected", { top: git.top })}
+          </span>
+          <span className="spacer" />
+          <button className="gbtn" title={t("git.diff_tip")} disabled={gitMod + gitNew === 0} onClick={() => gitCommand("diff")}>
+            <span className="nf">{ICON.transfer}</span>git diff
+          </button>
+          <button className="gbtn" title={t("git.pull_tip")} onClick={() => gitCommand("pull")}>
+            <span className="nf">{ICON.download}</span>git pull
+          </button>
+          <button className="gbtn" title={t("git.log_tip")} onClick={() => gitCommand("log")}>
+            <span className="nf">{ICON.history}</span>git log
+          </button>
+        </div>
+      )}
+      <div className="fpanes" style={{ display: termOpen && maxed ? "none" : undefined }}>
         {paneView(0)}
         {paneView(1)}
       </div>
+      {canTerm && tabs.length > 0 && (
+        <>
+          <div
+            className="fsplit"
+            role="separator"
+            aria-orientation="horizontal"
+            title={t("term.resize")}
+            style={{ display: termOpen && !maxed ? undefined : "none" }}
+            onMouseDown={dragSplit}
+          />
+          <div
+            className={`fterm${maxed ? " max" : ""}`}
+            style={{ display: termOpen ? "flex" : "none", height: maxed ? undefined : termH }}
+          >
+            <div className="fterm-head">
+              <div className="fterm-tabs">
+                {tabs.map((tb) => (
+                  <div key={tb.key} className={`fterm-tab${tb.key === tabKey ? " on" : ""}`}>
+                    <button
+                      type="button"
+                      className="ft-main"
+                      onClick={() => {
+                        setTabKey(tb.key);
+                        setInTerm(true);
+                      }}
+                    >
+                      <span className="nf">{ICON.ssh}</span>
+                      {tb.key === 1 ? t("term.title") : `${t("term.title")} ${tb.key}`} · {alias}
+                    </button>
+                    {tabs.length > 1 && (
+                      <button type="button" className="ft-x" title={t("term.close_tab")} onClick={() => closeTab(tb.key)}>
+                        <span className="nf">{ICON.close}</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  className="icon-btn tiny"
+                  title={t("term.new")}
+                  onClick={() => {
+                    const path = opts.current.panes[1].path;
+                    if (path) {
+                      addTab(path);
+                      setInTerm(true);
+                    }
+                  }}
+                >
+                  {ICON.plus}
+                </button>
+              </div>
+              <span className="spacer" />
+              <button
+                className={`fsync${sync ? " on" : ""}`}
+                title={t("term.sync_tip")}
+                aria-pressed={sync}
+                onClick={() => setSyncPref(!sync)}
+              >
+                <span className="nf">{sync ? ICON.link : ICON.unlink}</span>
+                {t(sync ? "term.sync" : "term.nosync")}
+              </button>
+              <button
+                className="icon-btn"
+                title={t("term.copy")}
+                onClick={() => {
+                  const sel = termRefs.current[tabKey]?.selection();
+                  if (sel) void clipWrite(sel).catch(() => {});
+                }}
+              >
+                {ICON.copy}
+              </button>
+              <button className="icon-btn" title={t(maxed ? "term.restore" : "term.max")} onClick={() => setMaxed((m) => !m)}>
+                {maxed ? ICON.compress : ICON.expand}
+              </button>
+              <button className="icon-btn" title={t("term.hide")} onClick={toggleTerm}>
+                {ICON.close}
+              </button>
+            </div>
+            <div className="fterm-body">
+              {tabs.map((tb) => (
+                <Terminal
+                  key={tb.key}
+                  ref={(h) => {
+                    termRefs.current[tb.key] = h;
+                  }}
+                  alias={alias}
+                  kind="ssh"
+                  cwd={tb.cwd}
+                  visible={visible && termOpen && tb.key === tabKey}
+                  focused={visible && focused && !dialog && inTerm && termOpen && tb.key === tabKey}
+                  onExit={() => closeTab(tb.key)}
+                  onScrollback={() => {}}
+                  onUserEnter={() => {
+                    shellDir.current = null;
+                  }}
+                  onCwd={(p) => onShellCwd(tb.key, p)}
+                  onClick={() => setInTerm(true)}
+                />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
 
       {d?.kind === "mkdir" && (
         <Prompt

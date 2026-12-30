@@ -1547,13 +1547,13 @@ queue.active:
   en: "%{n} active"
   es: "%{n} activa(s)"
 queue.clear:
-  pt: "Limpar concluídas"
-  en: "Clear finished"
-  es: "Limpiar terminadas"
+  pt: "Limpar histórico"
+  en: "Clear history"
+  es: "Limpiar historial"
 queue.empty:
-  pt: "Nenhuma transferência em andamento."
-  en: "No transfers running."
-  es: "Ninguna transferencia en curso."
+  pt: "Nenhuma transferência ainda."
+  en: "No transfers yet."
+  es: "Ninguna transferencia todavía."
 queue.done:
   pt: "concluído"
   en: "done"
@@ -1650,3 +1650,175 @@ list.filter:
   pt: "Filtrar"
   en: "Filter"
   es: "Filtrar"
+term.title:
+  pt: "Terminal"
+  en: "Terminal"
+  es: "Terminal"
+term.toggle:
+  pt: "Terminal (Ctrl+`)"
+  en: "Terminal (Ctrl+`)"
+  es: "Terminal (Ctrl+`)"
+term.hide:
+  pt: "Esconder terminal (Ctrl+`)"
+  en: "Hide terminal (Ctrl+`)"
+  es: "Ocultar terminal (Ctrl+`)"
+term.sync:
+  pt: "segue a pasta do painel"
+  en: "follows the pane folder"
+  es: "sigue la carpeta del panel"
+term.nosync:
+  pt: "não segue o painel"
+  en: "not following the pane"
+  es: "no sigue el panel"
+term.sync_tip:
+  pt: "Quando a pasta do painel remoto muda, digita cd no terminal (só se ele estiver num prompt livre)"
+  en: "When the remote pane folder changes, types cd in the terminal (only if it is at a free prompt)"
+  es: "Cuando cambia la carpeta del panel remoto, escribe cd en la terminal (solo si está en un prompt libre)"
+term.new:
+  pt: "Novo terminal"
+  en: "New terminal"
+  es: "Nueva terminal"
+term.close_tab:
+  pt: "Fechar este terminal"
+  en: "Close this terminal"
+  es: "Cerrar esta terminal"
+term.copy:
+  pt: "Copiar seleção (Ctrl+Shift+C)"
+  en: "Copy selection (Ctrl+Shift+C)"
+  es: "Copiar selección (Ctrl+Shift+C)"
+term.max:
+  pt: "Maximizar"
+  en: "Maximize"
+  es: "Maximizar"
+term.restore:
+  pt: "Restaurar"
+  en: "Restore"
+  es: "Restaurar"
+term.resize:
+  pt: "Arraste para mudar a altura"
+  en: "Drag to resize"
+  es: "Arrastre para cambiar la altura"
+term.busy:
+  pt: "Terminal ocupado ou com texto na linha: nada foi digitado nele"
+  en: "Terminal busy or with text on the line: nothing was typed into it"
+  es: "Terminal ocupada o con texto en la línea: no se escribió nada en ella"
+term.bad_name:
+  pt: "Nome com caracteres de controle: não foi digitado no terminal"
+  en: "Name with control characters: not typed into the terminal"
+  es: "Nombre con caracteres de control: no se escribió en la terminal"
+term.ssh_only:
+  pt: "O terminal precisa de um host SSH ou SFTP com SFTP sobre SSH"
+  en: "The terminal needs an SSH or SFTP host using SFTP over SSH"
+  es: "La terminal necesita un host SSH o SFTP con SFTP sobre SSH"
+git.modified:
+  pt: "%{n} modificados"
+  en: "%{n} modified"
+  es: "%{n} modificados"
+git.modified_1:
+  pt: "1 modificado"
+  en: "1 modified"
+  es: "1 modificado"
+git.new:
+  pt: "%{n} novos"
+  en: "%{n} new"
+  es: "%{n} nuevos"
+git.new_1:
+  pt: "1 novo"
+  en: "1 new"
+  es: "1 nuevo"
+git.clean:
+  pt: "limpo"
+  en: "clean"
+  es: "limpio"
+git.detached:
+  pt: "(HEAD solto)"
+  en: "(detached HEAD)"
+  es: "(HEAD suelto)"
+git.detected:
+  pt: "detectado: %{top} é um repositório git"
+  en: "detected: %{top} is a git repository"
+  es: "detectado: %{top} es un repositorio git"
+git.ahead:
+  pt: "%{n} commits à frente do remoto"
+  en: "%{n} commits ahead of the remote"
+  es: "%{n} commits por delante del remoto"
+git.behind:
+  pt: "%{n} commits atrás do remoto"
+  en: "%{n} commits behind the remote"
+  es: "%{n} commits por detrás del remoto"
+git.diff_tip:
+  pt: "Roda git diff no terminal"
+  en: "Runs git diff in the terminal"
+  es: "Ejecuta git diff en la terminal"
+git.pull_tip:
+  pt: "Digita git pull no terminal; confirme com Enter (altera o servidor)"
+  en: "Types git pull in the terminal; confirm with Enter (changes the server)"
+  es: "Escribe git pull en la terminal; confirme con Enter (modifica el servidor)"
+git.log_tip:
+  pt: "Roda git log no terminal"
+  en: "Runs git log in the terminal"
+  es: "Ejecuta git log en la terminal"
+git.toggle_on:
+  pt: "Git ligado: clique para desligar"
+  en: "Git on: click to turn off"
+  es: "Git activado: clic para desactivar"
+git.toggle_off:
+  pt: "Git desligado: clique para ligar"
+  en: "Git off: click to turn on"
+  es: "Git desactivado: clic para activar"
+git.col:
+  pt: "Git"
+  en: "Git"
+  es: "Git"
+git.status_tip:
+  pt: "Estado no git: M modificado, A adicionado, D apagado, R renomeado, U novo, ! conflito"
+  en: "Git status: M modified, A added, D deleted, R renamed, U untracked, ! conflict"
+  es: "Estado en git: M modificado, A agregado, D borrado, R renombrado, U nuevo, ! conflicto"
+git.appearance:
+  pt: "Git nos arquivos"
+  en: "Git in files"
+  es: "Git en archivos"
+git.appearance_note:
+  pt: "Mostra branch e estado do repositório na pasta remota (só leitura; roda git status no servidor por ssh)"
+  en: "Shows branch and repository status of the remote folder (read-only; runs git status on the server over ssh)"
+  es: "Muestra rama y estado del repositorio en la carpeta remota (solo lectura; ejecuta git status en el servidor por ssh)"
+files.h_term:
+  pt: "terminal"
+  en: "terminal"
+  es: "terminal"
+help.term_toggle:
+  pt: "abre ou esconde o terminal da sessão de arquivos (mesmo host, na pasta do painel)"
+  en: "open or hide the terminal of the files session (same host, in the pane folder)"
+  es: "abre u oculta la terminal de la sesión de archivos (mismo host, en la carpeta del panel)"
+help.git_diff:
+  pt: "duplo clique (ou Enter) em arquivo modificado do git: git diff no terminal; F5 baixa"
+  en: "double-click (or Enter) on a git-modified file: git diff in the terminal; F5 downloads"
+  es: "doble clic (o Enter) en un archivo modificado en git: git diff en la terminal; F5 descarga"
+git.show:
+  pt: "Mostrar estado do git"
+  en: "Show git status"
+  es: "Mostrar estado de git"
+queue.running:
+  pt: "Em andamento"
+  en: "Running"
+  es: "En curso"
+queue.history:
+  pt: "Histórico"
+  en: "History"
+  es: "Historial"
+queue.today:
+  pt: "hoje"
+  en: "today"
+  es: "hoy"
+queue.yesterday:
+  pt: "ontem"
+  en: "yesterday"
+  es: "ayer"
+queue.open_folder:
+  pt: "Abrir pasta"
+  en: "Open folder"
+  es: "Abrir carpeta"
+queue.no_folder:
+  pt: "A pasta não existe mais"
+  en: "The folder no longer exists"
+  es: "La carpeta ya no existe"

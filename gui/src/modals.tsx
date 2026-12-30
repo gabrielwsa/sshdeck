@@ -21,6 +21,7 @@ import { t } from "./i18n";
 import { ICON, KIND_ICON, KIND_LABEL, KINDS, fuzzy } from "./ui";
 import { MODES, THEMES, type HostLayout, type ModePref, type ThemeId } from "./theme";
 import { Select } from "./Select";
+import { gitEnabled, setGitEnabled } from "./shell";
 
 /** Janela modal: Esc fecha (o App ignora as teclas enquanto ela está aberta). */
 export function Modal({
@@ -698,11 +699,13 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
   ];
   const term: [string, string][] = [
     ["Ctrl+]", t("help.back")],
+    ["Ctrl+`", t("help.term_toggle")],
     ["Ctrl+Shift+C / V", t("help.copy_paste")],
     ["Alt+P", t("help.altp")],
     ["Alt+←/→", t("help.switch")],
     ["Shift+PgUp/PgDn", t("help.scroll")],
     ["Alt+I", t("gui.panel")],
+    ["2× M", t("help.git_diff")],
   ];
   const table = (rows: [string, string][]) => (
     <div className="help-grid">
@@ -770,6 +773,7 @@ export function AppearanceModal({
     ["groups", ICON.folderOpen, t("gui.layout_groups"), t("gui.layout_groups_note")],
     ["flat", ICON.list, t("gui.layout_flat"), t("gui.layout_flat_note")],
   ];
+  const [git, setGit] = useState(gitEnabled);
   const modeIcon: Record<ModePref, string> = { light: ICON.sun, dark: ICON.moon, system: ICON.desktop };
   return (
     <Modal
@@ -818,6 +822,23 @@ export function AppearanceModal({
           </button>
         ))}
       </div>
+      <h4 className="ap-title">{t("git.appearance")}</h4>
+      <button
+        className={`layout-opt${git ? " on" : ""}`}
+        role="switch"
+        aria-checked={git}
+        onClick={() => {
+          setGitEnabled(!git);
+          setGit(!git);
+        }}
+      >
+        <span className="nf layout-ico">{ICON.branch}</span>
+        <span className="layout-text">
+          <span className="layout-name">{t("git.show")}</span>
+          <span className="layout-note">{t("git.appearance_note")}</span>
+        </span>
+        {git && <span className="nf accent-text">{ICON.check}</span>}
+      </button>
       <h4 className="ap-title">{t("gui.theme")}</h4>
       <div className="theme-pick">
         {THEMES.map(({ id }) => (

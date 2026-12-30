@@ -603,7 +603,7 @@ button.arow:hover .ar-c, button.arow:focus-visible .ar-c, .arow.done .ar-c { opa
 
 /* --- fila de transferências (embaixo; abre pela barra de baixo ou pela tecla t) --- */
 .queue {
-  height: 140px;
+  height: 200px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -619,7 +619,7 @@ button.arow:hover .ar-c, button.arow:focus-visible .ar-c, .arow.done .ar-c { opa
 .qempty { padding: 10px 0; font-size: 13px; }
 .qrow {
   display: grid;
-  grid-template-columns: 18px minmax(140px, 300px) minmax(60px, 1fr) 130px 150px 22px;
+  grid-template-columns: 18px minmax(140px, 300px) minmax(60px, 1fr) 130px 150px 50px;
   gap: 12px;
   align-items: center;
   height: 30px;
@@ -677,7 +677,7 @@ button.arow:hover .ar-c, button.arow:focus-visible .ar-c, .arow.done .ar-c { opa
   width: min(360px, calc(100vw - 36px));
   pointer-events: none;
 }
-.app.queue-open .toasts { bottom: 208px; }
+.app.queue-open .toasts { bottom: 268px; }
 .toast {
   pointer-events: auto;
   display: grid;
@@ -1305,3 +1305,58 @@ textarea.input { height: auto; padding: 7px 10px; resize: vertical; line-height:
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
   .btn:active:not(:disabled), .abtn:active:not(:disabled) { transform: none; }
 }
+
+/* --- terminal e git na sessão SFTP --- */
+.gitbar { flex: none; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; min-width: 0; }
+.gitbar .spacer, .fterm-head .spacer { flex: 1; }
+.g-branch { display: inline-flex; align-items: center; gap: 2px; flex: none; font-family: var(--mono); font-size: 12.5px; color: var(--purple); }
+.g-branch .nf, .gchip .nf, .gbtn .nf, .fsync .nf { display: inline-block; width: 1.4em; text-align: center; }
+.gchip { display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 8px 0 2px; border-radius: 10px; font-family: var(--mono); font-size: 11.5px; white-space: nowrap; background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--muted); }
+.gchip .nf { font-size: 10px; width: 1.2em; }
+.gchip.mod { padding-left: 8px; background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
+.gchip.new { padding-left: 8px; background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
+.gchip.ok { padding-left: 8px; background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }
+.g-detected { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12px; margin-left: 4px; }
+.gbtn { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 10px 0 4px; border-radius: 7px; border: 1px solid var(--border-strong); background: none; color: var(--fg); font-family: var(--mono); font-size: 12px; cursor: pointer; }
+.gbtn:hover:not(:disabled) { background: var(--bg-hover); }
+.gbtn:disabled { opacity: 0.4; cursor: default; }
+.fcols.g, .frow.g { grid-template-columns: 20px minmax(0, 1fr) 28px 76px 120px; }
+.fgit-h { text-align: center; }
+.fgit { text-align: center; font-family: var(--mono); font-size: 11.5px; font-weight: 700; }
+.fgit .gl.mod { color: var(--yellow); }
+.fgit .gl.add { color: var(--green); }
+.fgit .gl.new, .fgit .gl.bad { color: var(--red); }
+.fgit .gl.del { color: var(--wine-ink); }
+.fsplit { flex: none; height: 7px; margin: -3px 0; position: relative; z-index: 2; cursor: row-resize; display: grid; place-items: center; }
+.fsplit::after { content: ""; width: 36px; height: 3px; border-radius: 2px; background: var(--border-strong); opacity: 0; transition: opacity 0.15s; }
+.fsplit:hover::after, body.resizing-v .fsplit::after { opacity: 1; }
+body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select: none; }
+.fterm { flex: none; min-height: 0; flex-direction: column; border-top: 1px solid var(--line); background: var(--bg); }
+.fterm.max { flex: 1; height: auto; }
+.fterm-head { flex: none; height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 12px; background: var(--bg-side); border-bottom: 1px solid var(--line); }
+.fterm-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.fterm-tab { display: flex; align-items: center; height: 26px; border-radius: 7px; border: 1px solid transparent; color: var(--muted); }
+.fterm-tab.on { background: var(--bg-elev); border-color: var(--border-strong); color: var(--fg); }
+.fterm-tab .ft-main { display: inline-flex; align-items: center; height: 100%; padding: 0 10px 0 4px; border: none; background: none; color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.fterm-tab .ft-main .nf { display: inline-block; width: 1.6em; text-align: center; color: var(--accent); }
+.fterm-tab .ft-x { width: 20px; height: 20px; margin-right: 3px; display: grid; place-items: center; border: none; border-radius: 5px; background: none; color: var(--faint); font-size: 10px; cursor: pointer; }
+.fterm-tab .ft-x:hover { background: var(--bg-hover); color: var(--fg); }
+.fterm-head .icon-btn { width: 26px; height: 26px; font-size: 12px; }
+.fterm-head .icon-btn.tiny { width: 22px; height: 22px; font-size: 11px; }
+.fsync { flex: none; display: inline-flex; align-items: center; height: 24px; padding: 0 10px 0 4px; margin-right: 6px; border-radius: 12px; border: 1px solid var(--border-strong); background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.fsync.on { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent); }
+.fsync:hover { filter: brightness(1.1); }
+.fterm-body { position: relative; flex: 1; min-height: 0; }
+.fterm-body .terminal { position: absolute; inset: 6px 4px 4px 12px; }
+/* glifos Nerd Font desenham mais largos que o avanço: alinhados à esquerda deixam folga antes do texto */
+.g-branch .nf, .gbtn .nf, .fsync .nf, .fterm-tab .ft-main .nf { text-align: left; }
+.g-branch .nf { width: 1.5em; }
+.gbtn .nf, .fsync .nf { width: 1.6em; }
+.fterm-tab .ft-main .nf { width: 1.8em; }
+
+.qsec { margin: 6px 0 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--faint); }
+.qsec:first-child { margin-top: 0; }
+.qrow .qbtns { display: flex; justify-content: flex-end; gap: 2px; }
+.qrow.hist .qwhen { color: var(--muted); }
+.qrow.hist.done .qi { color: var(--green); }
+.qrow.hist.done, .qrow.hist.cancelled { color: var(--muted); }

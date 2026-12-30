@@ -18,6 +18,7 @@ import {
   sysinfoCollect,
   tick,
   transferCancel,
+  openFolder,
   typePassword,
   vaultState,
   type Host,
@@ -58,6 +59,7 @@ import {
 } from "./theme";
 import { HostDetail, KV, KindBadge, accessRows, capabilities, type CapId, type Row } from "./HostDetail";
 import { TransferQueue, type QueueItem } from "./TransferQueue";
+import { type HistRec, loadHistory, pushHistory, saveHistory } from "./history";
 import {
   Connecting,
   ICON,
@@ -176,7 +178,13 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   /** cópias das abas de arquivos, por aba */
   const [tabJobs, setTabJobs] = useState<Record<number, TabJobs>>({});
   /** linhas concluídas que o usuário tirou da fila */
-  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  const [history, setHistory] = useState<HistRec[]>(loadHistory);
+  useEffect(() => saveHistory(history), [history]);
+  /** transferências já gravadas no histórico (chave da fila) e as que o usuário cancelou */
+  const recorded = useRef(new Set<string>());
+  const cancelledRsync = useRef(new Set<string>());
+  /** última foto de cada cópia em andamento (para gravar se a aba fechar no meio) */
+  const runSeen = useRef(new Map<string, HistRec>());
   /** fila de transferências aberta embaixo (barra de baixo, tecla t) */
   const [queueOpen, setQueueOpen] = useState(false);
   const [collecting, setCollecting] = useState<string[]>([]);
@@ -271,6 +279,27 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       .then((r) => {
         setTransfers(r.transfers);
         for (const ev of r.events) setStatus(ev.msg);
+        if (r.events.length)
+          setHistory((h) =>
+            pushHistory(
+              h,
+              r.events.map((ev, i): HistRec => {
+                const cancelled = !ev.ok && cancelledRsync.current.delete(ev.alias);
+                return {
+                  id: `rsync:${ev.alias}:${Date.now()}:${i}`,
+                  alias: ev.alias,
+                  name: `${ev.alias} · rsync`,
+                  where: ev.upload ? t("transfer.up") : t("transfer.down"),
+                  upload: ev.upload,
+                  size: ev.bytes,
+                  state: ev.ok ? "done" : cancelled ? "cancelled" : "error",
+                  error: ev.ok || cancelled ? undefined : ev.msg,
+                  finishedAt: Date.now(),
+                  rsync: true,
+                };
+              }),
+            ),
+          );
       })
       .catch(() => {});
   };
@@ -366,7 +395,10 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const openCount = sessions.filter((s) => s.kind !== "copyid").length;
 
   // --- fila de transferências: rsync (tick) + cópias das abas de arquivos ---
+  // A fila mostra só o que está rodando; o que termina (ou é cancelado, ou perde a aba) vai para o
+  // histórico persistente, que só perde itens por "x" ou "Limpar histórico".
   const liveKeys = new Set(sessions.map((s) => s.key));
+  const fileJobs = Object.entries(tabJobs).flatMap(([k, tj]) => tj.jobs.map((j) => ({ k: Number(k), tj, j })));
   const queue: QueueItem[] = [
     ...transfers.map(
       (x): QueueItem => ({
@@ -381,27 +413,24 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
         rsync: true,
       }),
     ),
-    ...Object.entries(tabJobs)
-      .filter(([k]) => liveKeys.has(Number(k)))
-      .flatMap(([k, tj]) =>
-        tj.jobs.map(
-          (j): QueueItem => ({
-            key: `f:${k}:${j.id}`,
-            upload: j.upload,
-            name: j.label,
-            where: j.upload ? `${tj.alias}:${tail(j.dest)}` : tail(j.dest),
-            arrow: true,
-            percent: j.total ? Math.min(100, Math.floor((j.done / j.total) * 100)) : j.finished ? 100 : null,
-            size: j.total ? `${fmtSize(j.done)} / ${fmtSize(j.total)}` : "",
-            rate: j.total ? `${fmtSize(j.rate)}/s` : t("ui.transfer_preparing"),
-            state: j.error ? "error" : j.cancelled ? "cancelled" : j.finished ? "done" : "run",
-            error: j.error ?? undefined,
-            jobId: j.id,
-          }),
-        ),
+    ...fileJobs
+      .filter(({ k, j }) => liveKeys.has(k) && !j.finished)
+      .map(
+        ({ k, tj, j }): QueueItem => ({
+          key: `f:${k}:${j.id}`,
+          upload: j.upload,
+          name: j.label,
+          where: j.upload ? `${tj.alias}:${tail(j.dest)}` : tail(j.dest),
+          arrow: true,
+          percent: j.total ? Math.min(100, Math.floor((j.done / j.total) * 100)) : null,
+          size: j.total ? `${fmtSize(j.done)} / ${fmtSize(j.total)}` : "",
+          rate: j.total ? `${fmtSize(j.rate)}/s` : t("ui.transfer_preparing"),
+          state: "run",
+          jobId: j.id,
+        }),
       ),
-  ].filter((x) => !dismissed.has(x.key));
-  const activeTransfers = queue.filter((x) => x.state === "run").length;
+  ];
+  const activeTransfers = queue.length;
   // transferência nova: a fila abre sozinha (fecha no rail ou com t)
   const prevActive = useRef(0);
   useEffect(() => {
@@ -409,12 +438,49 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
     prevActive.current = activeTransfers;
   }, [activeTransfers]);
 
+  const histRec = (alias: string, j: Job, state: HistRec["state"]): HistRec => ({
+    id: `f:${alias}:${j.id}:${Date.now()}`,
+    alias,
+    name: j.label,
+    where: j.upload ? `${alias}:${j.dest}` : j.dest,
+    upload: j.upload,
+    size: j.total ? fmtSize(j.total) : j.done ? fmtSize(j.done) : "",
+    state,
+    error: state === "error" ? (j.error ?? undefined) : undefined,
+    finishedAt: Date.now(),
+    localDir: j.upload ? undefined : j.dest,
+  });
+  // grava no histórico as cópias que terminaram e as que sumiram sem terminar (aba fechada)
+  useEffect(() => {
+    const recs: HistRec[] = [];
+    const running = new Set<string>();
+    for (const { k, tj, j } of fileJobs) {
+      const key = `f:${k}:${j.id}`;
+      if (j.finished) {
+        if (recorded.current.has(key)) continue;
+        recorded.current.add(key);
+        runSeen.current.delete(key);
+        recs.push(histRec(tj.alias, j, j.error ? "error" : j.cancelled ? "cancelled" : "done"));
+      } else if (liveKeys.has(k)) {
+        running.add(key);
+        runSeen.current.set(key, histRec(tj.alias, j, "cancelled"));
+      }
+    }
+    for (const [key, rec] of runSeen.current) {
+      if (running.has(key) || recorded.current.has(key)) continue;
+      recorded.current.add(key);
+      runSeen.current.delete(key);
+      recs.push(rec);
+    }
+    if (recs.length) setHistory((h) => pushHistory(h, recs));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabJobs, sessions]);
+
   function cancelQueued(x: QueueItem) {
-    if (x.rsync) void transferCancel(x.key.slice("rsync:".length));
-    else if (x.jobId !== undefined) void filesCancel(x.jobId);
-  }
-  function dismissQueued(keys: string[]) {
-    setDismissed((d) => new Set([...d, ...keys]));
+    if (x.rsync) {
+      cancelledRsync.current.add(x.key.slice("rsync:".length));
+      void transferCancel(x.key.slice("rsync:".length));
+    } else if (x.jobId !== undefined) void filesCancel(x.jobId);
   }
 
   useEffect(() => {
@@ -796,6 +862,7 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
   const hints: [string, string][] =
     inSession && termFocus && activeSession!.kind === "files"
       ? [
+          ...(activeSession!.proto === "sftp" ? [["Ctrl `", t("files.h_term")] as [string, string]] : []),
           ["F5", t("files.h_copy")],
           ...(activeSession!.proto === "smb"
             ? [["Ctrl C / V", t("files.h_clipboard")] as [string, string]]
@@ -1190,9 +1257,11 @@ function Main({ hosts, setHosts }: { hosts: Host[]; setHosts: (h: Host[]) => voi
       {queueOpen && (
         <TransferQueue
           items={queue}
+          history={history}
           onCancel={cancelQueued}
-          onDismiss={(x) => dismissQueued([x.key])}
-          onClear={() => dismissQueued(queue.filter((x) => x.state !== "run").map((x) => x.key))}
+          onDismiss={(r) => setHistory((h) => h.filter((x) => x.id !== r.id))}
+          onClear={() => setHistory([])}
+          onOpenFolder={(r) => r.localDir && void openFolder(r.localDir).catch((e) => setStatus(String(e), true))}
           onClose={() => setQueueOpen(false)}
         />
       )}

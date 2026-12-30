@@ -13,9 +13,10 @@ pub struct Pty {
 }
 
 impl Pty {
-    /// `ssh alias` no PTY.
+    /// `ssh alias` no PTY; com `remote`, roda esse comando no servidor (`ssh -t`).
     pub fn ssh(
         alias: &str,
+        remote: Option<&str>,
         askpass: Option<(&std::path::Path, &str)>,
         rows: u16,
         cols: u16,
@@ -23,7 +24,13 @@ impl Pty {
         on_exit: Channel<()>,
     ) -> Result<Self> {
         let mut cmd = CommandBuilder::new("ssh");
-        cmd.arg(alias);
+        if let Some(remote) = remote {
+            cmd.arg("-t");
+            cmd.arg(alias);
+            cmd.arg(remote);
+        } else {
+            cmd.arg(alias);
+        }
         // senha salva: o próprio sshdeck responde ao prompt do ssh (SSH_ASKPASS), sem passar
         // pela área de transferência; fingerprint e passphrase continuam no terminal
         if let Some((exe, password)) = askpass {
@@ -104,4 +111,3 @@ fn size(rows: u16, cols: u16) -> PtySize {
         pixel_height: 0,
     }
 }
-

@@ -481,6 +481,13 @@ pub async fn files_close(files: State<'_, FilesState>, id: u32) -> Res<()> {
     Ok(())
 }
 
+impl FilesState {
+    /// Alias do host de uma sessão aberta (o git do servidor roda por `ssh alias`).
+    pub fn alias_of(&self, id: u32) -> Res<String> {
+        Ok(remote(self, id)?.host.alias.clone())
+    }
+}
+
 fn remote(files: &FilesState, id: u32) -> Res<Arc<Remote>> {
     files
         .remotes

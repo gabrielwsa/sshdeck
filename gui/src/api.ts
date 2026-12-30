@@ -58,7 +58,8 @@ export type TransferView = {
 };
 export type Tick = {
   transfers: TransferView[];
-  events: { msg: string }[];
+  /** rsync que terminou: mensagem para a barra de status e dados para o histórico */
+  events: { msg: string; alias: string; upload: boolean; ok: boolean; bytes: string }[];
 };
 export type Suggest = { state: "loading" | "failed" | "ready"; error: string; items: string[] };
 
@@ -103,6 +104,7 @@ export const tick = () => invoke<Tick>("tick");
 export function sshOpen(
   alias: string,
   kind: "ssh" | "copyid",
+  cwd: string | undefined,
   rows: number,
   cols: number,
   onData: (bytes: Uint8Array) => void,
@@ -113,7 +115,7 @@ export function sshOpen(
   const exit = new Channel<null>();
   exit.onmessage = onExit;
   const cmd = kind === "ssh" ? "ssh_open" : "copy_id_open";
-  return invoke<number>(cmd, { alias, rows, cols, onData: data, onExit: exit });
+  return invoke<number>(cmd, { alias, cwd: cwd ?? null, rows, cols, onData: data, onExit: exit });
 }
 
 export const sshWrite = (id: number, data: string) => invoke<void>("ssh_write", { id, data });
@@ -133,6 +135,9 @@ export type UpdateStatus = {
   percent: number;
   error: string | null;
 };
+
+/** abre uma pasta local no gerenciador de arquivos (só pastas) */
+export const openFolder = (path: string) => invoke<void>("open_folder", { path });
 
 export const clipWrite = (text: string) => invoke<void>("clip_write", { text });
 export const clipRead = () => invoke<string>("clip_read");
@@ -195,3 +200,19 @@ export const filesCopy = (
   onEvent: Channel<CopyEvent>,
 ) => invoke<number>("files_copy", { id, upload, items, dest, onEvent });
 export const filesCancel = (job: number) => invoke<void>("files_cancel", { job });
+
+// --- git somente leitura no servidor (gui/src-tauri/src/git.rs) ---
+
+export type GitInfo = {
+  top: string;
+  branch: string;
+  detached: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** código `XY` do `git status --porcelain` e caminho absoluto no servidor */
+  entries: { path: string; code: string }[];
+  truncated: boolean;
+};
+/** `null`: a pasta não é um repositório (ou o servidor não aceita comandos) */
+export const filesGit = (id: number, dir: string) => invoke<GitInfo | null>("files_git", { id, dir });

@@ -82,6 +82,11 @@ export const ICON = {
   home: "\uf015",
   sun: "\uf185",
   moon: "\uf186",
+  branch: "\uf126",
+  down: "\uf063",
+  unlink: "\uf127",
+  expand: "\uf065",
+  compress: "\uf066",
 };
 
 /** "agora", "5 min", "3 h", "2 d", "1 sem": a coluna da direita da lista de hosts. */

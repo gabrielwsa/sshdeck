@@ -3,6 +3,7 @@
 
 mod clip;
 mod files;
+mod git;
 mod pty;
 mod rdpclip;
 mod rdpview;
@@ -600,6 +601,11 @@ struct TransferView {
 #[derive(Serialize)]
 struct Event {
     msg: String,
+    /// rsync que terminou (vai para o histórico de transferências da janela)
+    alias: String,
+    upload: bool,
+    ok: bool,
+    bytes: String,
 }
 
 #[derive(Serialize)]
@@ -629,14 +635,27 @@ fn tick(state: State<AppState>) -> Tick {
         };
         let t = transfers.remove(i);
         let time = elapsed(t.started.elapsed().as_secs());
-        let msg = match result {
-            Ok(bytes) => tr_args(
-                "st.transfer_ok",
-                &[("alias", &t.alias), ("bytes", &bytes), ("time", &time)],
+        let ok = result.is_ok();
+        let (msg, bytes) = match result {
+            Ok(bytes) => (
+                tr_args(
+                    "st.transfer_ok",
+                    &[("alias", &t.alias), ("bytes", &bytes), ("time", &time)],
+                ),
+                bytes,
             ),
-            Err(e) => tr_args("st.transfer_failed", &[("alias", &t.alias), ("err", &e)]),
+            Err(e) => (
+                tr_args("st.transfer_failed", &[("alias", &t.alias), ("err", &e)]),
+                String::new(),
+            ),
         };
-        events.push(Event { msg });
+        events.push(Event {
+            msg,
+            alias: t.alias.clone(),
+            upload: t.upload,
+            ok,
+            bytes,
+        });
     }
     let transfer_views = transfers
         .iter()
@@ -681,17 +700,32 @@ fn ssh_open(
     alias: String,
     rows: u16,
     cols: u16,
+    cwd: Option<String>,
     on_data: Channel<InvokeResponseBody>,
     on_exit: Channel<()>,
 ) -> Res<u32> {
-    // hosts só de arquivos também estão no ssh config (SFTP), mas não abrem terminal
+    // hosts só de arquivos também estão no ssh config (SFTP), mas só abrem terminal dentro da
+    // sessão de arquivos (`cwd`: o shell começa na pasta do painel remoto)
     let host = host_clone(&state, &alias)?;
-    if host.kind != Kind::Ssh {
+    if host.kind != Kind::Ssh && !(host.kind == Kind::Sftp && cwd.is_some()) {
         return Err(lang::tr("st.ssh_only"));
     }
+    let remote = match cwd.as_deref() {
+        Some(dir) => Some(git::shell_command(dir).ok_or("pasta inválida")?),
+        None => None,
+    };
     let exe = std::env::current_exe().map_err(err)?;
     let saved = (!host.password.is_empty()).then_some((exe.as_path(), host.password.as_str()));
-    let pty = Pty::ssh(&alias, saved, rows, cols, on_data, on_exit).map_err(err)?;
+    let pty = Pty::ssh(
+        &alias,
+        remote.as_deref(),
+        saved,
+        rows,
+        cols,
+        on_data,
+        on_exit,
+    )
+    .map_err(err)?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.ptys.lock().unwrap().insert(id, pty);
     Ok(id)
@@ -735,6 +769,28 @@ fn copy_id_open(
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.ptys.lock().unwrap().insert(id, pty);
     Ok(id)
+}
+
+/// Pasta local que o botão "abrir pasta" pode abrir: caminho absoluto de uma pasta que existe.
+/// Arquivos nunca são abertos (o xdg-open os executaria).
+fn folder_to_open(path: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return None;
+    }
+    let real = p.canonicalize().ok()?;
+    real.is_dir().then_some(real)
+}
+
+/// Abre uma pasta do computador no gerenciador de arquivos (histórico de transferências).
+#[tauri::command]
+fn open_folder(path: String) -> Res<()> {
+    let dir = folder_to_open(&path).ok_or_else(|| lang::tr("queue.no_folder"))?;
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -783,6 +839,7 @@ fn main() {
             type_password,
             translations,
             ssh_open,
+            open_folder,
             ssh_write,
             ssh_resize,
             ssh_close,
@@ -820,6 +877,7 @@ fn main() {
             files::files_remove,
             files::files_copy,
             files::files_cancel,
+            git::files_git,
             update::update_status,
             update::update_check,
             update::update_download,
@@ -830,4 +888,22 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o sshdeck");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_to_open;
+
+    #[test]
+    fn only_existing_absolute_folders_open() {
+        let dir = std::env::temp_dir().join(format!("sshdeck-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(folder_to_open(dir.to_str().unwrap()).is_some());
+        assert!(folder_to_open(file.to_str().unwrap()).is_none());
+        assert!(folder_to_open("relativa/pasta").is_none());
+        assert!(folder_to_open("/nao/existe/sshdeck").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

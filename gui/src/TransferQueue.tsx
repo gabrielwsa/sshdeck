@@ -1,5 +1,6 @@
 import { t } from "./i18n";
 import { ICON } from "./ui";
+import { type HistRec, whenLabel } from "./history";
 
 /** Uma linha da fila: rsync (vem do tick) ou cópia de uma aba de arquivos. */
 export type QueueItem = {
@@ -21,29 +22,41 @@ export type QueueItem = {
   jobId?: number;
 };
 
-/** Painel de baixo com as transferências (barra de baixo, tecla t). */
+/** Painel de baixo com as transferências (barra de baixo, tecla t): em andamento e histórico. */
 export function TransferQueue({
   items,
+  history,
   onCancel,
   onDismiss,
   onClear,
+  onOpenFolder,
   onClose,
 }: {
   items: QueueItem[];
+  history: HistRec[];
   onCancel: (it: QueueItem) => void;
-  onDismiss: (it: QueueItem) => void;
+  onDismiss: (it: HistRec) => void;
   onClear: () => void;
+  onOpenFolder: (it: HistRec) => void;
   onClose: () => void;
 }) {
-  const active = items.filter((x) => x.state === "run").length;
-  const finished = items.length - active;
+  const stateIcon = (state: QueueItem["state"], upload: boolean) =>
+    state === "done"
+      ? ICON.checkCircle
+      : state === "error"
+        ? ICON.warnCircle
+        : state === "cancelled"
+          ? ICON.close
+          : upload
+            ? ICON.upload
+            : ICON.download;
   return (
     <section className="queue" aria-label={t("gui.transfers")}>
       <div className="qh">
         <span className="label">{t("gui.transfers")}</span>
-        {active > 0 && <span className="pill">{t("queue.active", { n: active })}</span>}
+        {items.length > 0 && <span className="pill">{t("queue.active", { n: items.length })}</span>}
         <span className="spacer" />
-        {finished > 0 && (
+        {history.length > 0 && (
           <button className="link-btn" onClick={onClear}>
             {t("queue.clear")}
           </button>
@@ -53,51 +66,55 @@ export function TransferQueue({
         </button>
       </div>
       <div className="qlist">
-        {items.length === 0 && <div className="qempty faint">{t("queue.empty")}</div>}
-        {items.map((x) => {
-          const icon =
-            x.state === "done"
-              ? ICON.checkCircle
-              : x.state === "error"
-                ? ICON.warnCircle
-                : x.state === "cancelled"
-                  ? ICON.close
-                  : x.upload
-                    ? ICON.upload
-                    : ICON.download;
-          return (
-            <div key={x.key} className={`qrow ${x.state}${x.rsync ? " rsync" : ""}`}>
-              <span className="nf qi">{icon}</span>
-              <span className="qname" title={`${x.name} ${x.arrow ? "→ " : "· "}${x.where}`}>
-                {x.name}
-                <span className="faint">
-                  {" "}
-                  {x.arrow ? "→" : "·"} {x.where}
-                </span>
+        {items.length === 0 && history.length === 0 && <div className="qempty faint">{t("queue.empty")}</div>}
+        {items.length > 0 && <div className="qsec">{t("queue.running")}</div>}
+        {items.map((x) => (
+          <div key={x.key} className={`qrow run${x.rsync ? " rsync" : ""}`}>
+            <span className="nf qi">{stateIcon(x.state, x.upload)}</span>
+            <span className="qname" title={`${x.name} ${x.arrow ? "→ " : "· "}${x.where}`}>
+              {x.name}
+              <span className="faint">
+                {" "}
+                {x.arrow ? "→" : "·"} {x.where}
               </span>
-              <span className={`bar${x.percent === null && x.state === "run" ? " indet" : ""}`}>
-                <i style={{ width: `${x.state === "done" ? 100 : (x.percent ?? 0)}%` }} />
-              </span>
-              <span className="m">{x.size}</span>
-              <span className="m" title={x.error}>
-                {x.state === "run"
-                  ? x.rate
-                  : x.state === "done"
-                    ? t("queue.done")
-                    : x.state === "cancelled"
-                      ? t("files.cancelled")
-                      : x.error}
-              </span>
-              <button
-                className="icon-btn tiny"
-                title={x.state === "run" ? t("gui.cancel") : t("gui.close")}
-                onClick={() => (x.state === "run" ? onCancel(x) : onDismiss(x))}
-              >
+            </span>
+            <span className={`bar${x.percent === null ? " indet" : ""}`}>
+              <i style={{ width: `${x.percent ?? 0}%` }} />
+            </span>
+            <span className="m">{x.size}</span>
+            <span className="m">{x.rate}</span>
+            <span className="qbtns">
+              <button className="icon-btn tiny" title={t("gui.cancel")} onClick={() => onCancel(x)}>
                 {ICON.close}
               </button>
-            </div>
-          );
-        })}
+            </span>
+          </div>
+        ))}
+        {history.length > 0 && <div className="qsec">{t("queue.history")}</div>}
+        {history.map((r) => (
+          <div key={r.id} className={`qrow hist ${r.state}${r.rsync ? " rsync" : ""}`}>
+            <span className="nf qi">{stateIcon(r.state, r.upload)}</span>
+            <span className="qname" title={`${r.name} → ${r.where}`}>
+              {r.name}
+              <span className="faint"> → {r.where}</span>
+            </span>
+            <span className="m qwhen">{whenLabel(r.finishedAt)}</span>
+            <span className="m">{r.size}</span>
+            <span className="m" title={r.error}>
+              {r.state === "done" ? t("queue.done") : r.state === "cancelled" ? t("files.cancelled") : r.error}
+            </span>
+            <span className="qbtns">
+              {r.localDir && r.state === "done" && (
+                <button className="icon-btn tiny" title={t("queue.open_folder")} onClick={() => onOpenFolder(r)}>
+                  {ICON.folderOpen}
+                </button>
+              )}
+              <button className="icon-btn tiny" title={t("gui.close")} onClick={() => onDismiss(r)}>
+                {ICON.close}
+              </button>
+            </span>
+          </div>
+        ))}
       </div>
     </section>
   );
